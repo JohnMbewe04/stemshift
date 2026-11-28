@@ -1,0 +1,20 @@
+{
+  "name": "stemshift",
+  "version": "1.0.0",
+  "description": "Chrome extension: pull an instrumental out of any YouTube track, reshape its pitch, key and tempo, and transcribe and rewrite its lyrics with Firebase AI Logic hybrid (on-device Gemini Nano + cloud Gemini) inference.",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "watch": "node scripts/build.mjs --watch",
+    "icons": "node scripts/make-icons.mjs",
+    "test": "node scripts/test-dsp.mjs"
+  },
+  "license": "Apache-2.0",
+  "dependencies": {
+    "firebase": "^13.4.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}
