@@ -90,6 +90,9 @@ function aiError(e) {
     return 'Firebase rejected the request (App Check). Register this browser\'s debug token in Firebase console › App Check › Manage debug tokens, then add it in Settings.';
   }
   if (/not configured/i.test(msg)) return msg;
+  if (/abort|timed? ?out|timeout/i.test(msg)) {
+    return 'The cloud model took too long to answer. Try again, or switch the cloud_model Remote Config value to another Gemini model.';
+  }
   return `AI request failed: ${msg}`;
 }
 

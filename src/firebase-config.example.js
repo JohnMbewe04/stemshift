@@ -19,4 +19,4 @@ export const firebaseConfig = {
 export const appCheckDebugToken = '';
 
 // Cloud model used for audio transcription and as the hybrid fallback.
-export const cloudModel = 'gemini-3.8-flash';
+export const cloudModel = 'gemini-3.5-flash-lite';

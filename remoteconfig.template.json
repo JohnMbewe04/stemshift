@@ -1,0 +1,14 @@
+{
+  "parameters": {
+    "cloud_model": {
+      "defaultValue": { "value": "gemini-3.5-flash-lite" },
+      "description": "Cloud Gemini model for transcription and hybrid fallback",
+      "valueType": "STRING"
+    },
+    "max_transcribe_minutes": {
+      "defaultValue": { "value": "12" },
+      "description": "Longest track (minutes) allowed for lyric transcription",
+      "valueType": "NUMBER"
+    }
+  }
+}

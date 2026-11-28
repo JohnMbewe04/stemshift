@@ -26,7 +26,7 @@ let db = null;
 let auth = null;
 let remoteConfig = null;
 const models = new Map();
-let cloudModel = defaultCloudModel || 'gemini-3.8-flash';
+let cloudModel = defaultCloudModel || 'gemini-3.5-flash-lite';
 let maxTranscribeMinutes = 12;
 let mode = InferenceMode.PREFER_ON_DEVICE;
 
@@ -84,9 +84,9 @@ function requireAI() {
  * A hybrid GenerativeModel that returns JSON matching `schema` from both the
  * on-device (Prompt API responseConstraint) and cloud (responseJsonSchema) paths.
  */
-function model(name, schema, m = mode, { temperature = 0.7 } = {}) {
+function model(name, schema, m = mode, { temperature = 0.7, timeout = 45_000 } = {}) {
   requireAI();
-  const key = `${name}|${m}|${cloudModel}`;
+  const key = `${name}|${m}|${cloudModel}|${timeout}`;
   if (models.has(key)) return models.get(key);
   const gm = getGenerativeModel(ai, {
     mode: m,
@@ -99,7 +99,7 @@ function model(name, schema, m = mode, { temperature = 0.7 } = {}) {
     onDeviceParams: {
       promptOptions: schema ? { responseConstraint: schema } : undefined,
     },
-  });
+  }, { timeout }); // fail visibly instead of spinning if the cloud model stalls
   models.set(key, gm);
   return gm;
 }
@@ -188,7 +188,7 @@ export async function transcribeLyrics(wavBase64, { seconds, title, isolated = t
     TRANSCRIPT_SCHEMA,
     [prompt, { inlineData: { mimeType: 'audio/wav', data: wavBase64 } }],
     m,
-    { temperature: 0.1 }
+    { temperature: 0.1, timeout: 150_000 }
   );
   const lines = (data.lines || [])
     .filter((l) => l && typeof l.text === 'string' && l.text.trim())
