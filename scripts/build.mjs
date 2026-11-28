@@ -12,6 +12,11 @@ if (!existsSync('src/firebase-config.js')) {
 rmSync('dist', { recursive: true, force: true });
 mkdirSync('dist', { recursive: true });
 cpSync('public', 'dist', { recursive: true });
+// ONNX Runtime Web's WebGPU/WASM binary, served locally (MV3 forbids remote code).
+mkdirSync('dist/ort', { recursive: true });
+for (const f of ['ort-wasm-simd-threaded.asyncify.wasm', 'ort-wasm-simd-threaded.asyncify.mjs']) {
+  copyFileSync(`node_modules/onnxruntime-web/dist/${f}`, `dist/ort/${f}`);
+}
 
 const common = { bundle: true, target: 'chrome139', sourcemap: true, logLevel: 'info', legalComments: 'none' };
 const builds = [
@@ -19,6 +24,10 @@ const builds = [
   { ...common, entryPoints: { background: 'src/background.js' }, format: 'esm', outdir: 'dist' },
   { ...common, entryPoints: { content: 'src/content.js' }, format: 'iife', outdir: 'dist' },
   { ...common, entryPoints: { 'dsp-worker': 'src/dsp/worker.js' }, format: 'iife', outdir: 'dist' },
+  { ...common, entryPoints: { 'sep-worker': 'src/sep/worker.js' }, format: 'esm', outdir: 'dist', sourcemap: false,
+    // Load ORT's Emscripten glue from dist/ort/ instead of bundling it, so its WASM
+    // threads start from that file rather than re-running this worker.
+    conditions: ['onnxruntime-web-use-extern-wasm'] },
 ];
 
 if (watch) {

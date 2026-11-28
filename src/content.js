@@ -22,6 +22,29 @@ function trackInfo() {
 }
 
 let endedHook = null;
+let stallHooks = null;
+
+// Tell the studio when playback stalls (buffering) so it doesn't record the gap.
+function watchStalls(v) {
+  if (stallHooks) for (const [ev, fn] of stallHooks) v.removeEventListener(ev, fn);
+  const send = (state) => () => chrome.runtime.sendMessage({ type: 'source-state', state }).catch(() => {});
+  stallHooks = [['waiting', send('waiting')], ['playing', send('playing')], ['pause', send('waiting')]];
+  for (const [ev, fn] of stallHooks) v.addEventListener(ev, fn);
+}
+let rateHook = null;
+
+// Fast capture: play faster with pitch correction off, so the audio is a clean
+// resampled copy that the studio slows back down exactly.
+function setRate(v, rate) {
+  if (rateHook) v.removeEventListener('ratechange', rateHook);
+  rateHook = null;
+  v.preservesPitch = rate === 1;
+  v.playbackRate = rate;
+  if (rate !== 1) {
+    rateHook = () => { if (v.playbackRate !== rate) v.playbackRate = rate; v.preservesPitch = false; };
+    v.addEventListener('ratechange', rateHook);
+  }
+}
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
   const v = video();
@@ -32,8 +55,10 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     case 'restart-and-play': {
       if (!v) return sendResponse({ error: 'No video element on this page' });
       if (endedHook) v.removeEventListener('ended', endedHook);
-      endedHook = () => chrome.runtime.sendMessage({ type: 'source-ended' });
+      endedHook = () => { setRate(v, 1); if (stallHooks) { for (const [ev, fn] of stallHooks) v.removeEventListener(ev, fn); stallHooks = null; } chrome.runtime.sendMessage({ type: 'source-ended' }); };
       v.addEventListener('ended', endedHook, { once: true });
+      setRate(v, Number(msg.rate) || 1);
+      watchStalls(v);
       v.currentTime = 0;
       v.play().then(
         () => sendResponse({ ok: true, ...trackInfo() }),
@@ -42,7 +67,9 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       return true;
     }
     case 'pause':
+      if (v && stallHooks) { for (const [ev, fn] of stallHooks) v.removeEventListener(ev, fn); stallHooks = null; }
       v?.pause();
+      if (v) setRate(v, 1);
       sendResponse({ ok: true });
       break;
     default:

@@ -1,21 +1,26 @@
-// StemShift Studio: capture -> separate -> reshape -> lyrics -> export.
+// StemShift Studio: capture -> separate stems -> mix & reshape -> lyrics -> export.
 import * as AI from './ai.js';
 import { transposeKey } from './dsp/analyze.js';
+import { renderKaraokeMp4 } from './karaoke.js';
 
 const $ = (id) => document.getElementById(id);
 const sourceTabId = Number(new URLSearchParams(location.search).get('source')) || null;
 
+// The whole studio runs at 44.1 kHz: the rate the separation model was trained on.
+// Chrome resamples the tab capture and the speakers for us.
+const SR = 44100;
 const DEFAULT_SHAPE = { semitones: 0, cents: 0, tempo: 1, bass: 0, mid: 0, treble: 0, reverb: 0, volume: 1 };
 
 const state = {
-  sr: 48000,
   original: null, // { left, right }
-  instrumental: null, // { left, right }
-  vocals: null, // Float32Array
+  stems: null, // { inst: [L, R], voc: [L, R] | [mono] }
+  engine: 'ai',
+  engineUsed: null,
   analysis: null,
-  src: 'instrumental',
   shape: { ...DEFAULT_SHAPE },
-  rendered: null, // { key, buffer, peaks }
+  mixer: { inst: { vol: 1, mute: false, solo: false }, voc: { vol: 0.6, mute: true, solo: false } },
+  ab: false,
+  rendered: null, // { key, inst, voc, tempo, duration, peaks: { inst, voc } }
   renderToken: 0,
   lyrics: [], // { start, end, text, orig }
   undo: [],
@@ -25,9 +30,10 @@ const state = {
   playing: false,
   startAt: 0,
   offset: 0,
-  node: null,
+  nodes: null,
   activeLine: -1,
   aiReady: false,
+  sepBackend: 'auto',
 };
 
 // ------------------------------------------------------------------ utilities
@@ -37,6 +43,9 @@ function fmt(sec) {
   const m = Math.floor(sec / 60);
   const s = Math.floor(sec % 60);
   return `${m}:${String(s).padStart(2, '0')}`;
+}
+function fmtT(sec) {
+  return `${fmt(sec)}.${Math.floor((sec % 1) * 10)}`;
 }
 function fmtLrc(sec) {
   const m = Math.floor(sec / 60);
@@ -55,7 +64,7 @@ function download(data, name, type) {
   document.body.append(a);
   a.click();
   a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
 function safeName(s) {
   return (s || 'track').replace(/[\\/:*?"<>|]+/g, '').replace(/\s+/g, ' ').trim().slice(0, 80) || 'track';
@@ -78,6 +87,9 @@ function busy(btn, on, label) {
   btn.classList.toggle('spin', on);
   if (label) btn.textContent = label;
 }
+function led(id, cls) {
+  $(id).className = `led ${cls || ''}`;
+}
 function setBadge(el, source) {
   el.hidden = !source;
   el.className = `badge ${source === 'on-device' ? 'device' : 'cloud'}`;
@@ -96,32 +108,41 @@ function aiError(e) {
   return `AI request failed: ${msg}`;
 }
 
-// ------------------------------------------------------------------ DSP worker
+// ------------------------------------------------------------------ workers
 
-const worker = new Worker('dsp-worker.js');
-let seq = 0;
-const pending = new Map();
-worker.onmessage = (e) => {
-  const { id, progress, result, error } = e.data;
-  const p = pending.get(id);
-  if (!p) return;
-  if (progress != null && result === undefined && !error) { p.onProgress?.(progress); return; }
-  pending.delete(id);
-  if (error) p.reject(new Error(error));
-  else p.resolve(result);
-};
-function dsp(op, payload, transfer = [], onProgress) {
-  return new Promise((resolve, reject) => {
+function workerClient(url, opts) {
+  const w = new Worker(url, opts);
+  let seq = 0;
+  const pending = new Map();
+  w.onmessage = (e) => {
+    const { id, type, result, error } = e.data;
+    const p = pending.get(id);
+    if (!p) return;
+    if (type === 'progress' || (e.data.progress != null && result === undefined && !error)) {
+      p.onProgress?.(type === 'progress' ? e.data : e.data.progress);
+      return;
+    }
+    pending.delete(id);
+    if (error) p.reject(new Error(error));
+    else p.resolve(result);
+  };
+  w.onerror = (e) => {
+    for (const p of pending.values()) p.reject(new Error(e.message || 'Worker crashed'));
+    pending.clear();
+  };
+  return (op, payload, transfer = [], onProgress) => new Promise((resolve, reject) => {
     const id = ++seq;
     pending.set(id, { resolve, reject, onProgress });
-    worker.postMessage({ id, op, payload }, transfer);
+    w.postMessage({ id, op, payload }, transfer);
   });
 }
+const dsp = workerClient('dsp-worker.js');
+let sepWorker = null;
+const sep = (...args) => (sepWorker ||= workerClient('sep-worker.js', { type: 'module' }))(...args);
 
 // ------------------------------------------------------------------ audio graph
 
-const ctx = new AudioContext({ latencyHint: 'playback' });
-state.sr = ctx.sampleRate;
+const ctx = new AudioContext({ latencyHint: 'playback', sampleRate: SR });
 
 function makeImpulse(c, seconds = 2.6) {
   const len = Math.floor(c.sampleRate * seconds);
@@ -138,8 +159,10 @@ function makeImpulse(c, seconds = 2.6) {
   return ir;
 }
 
-/** EQ + reverb + volume chain, used for live playback and offline export alike. */
+/** Two stem inputs -> EQ -> reverb -> master. Used live and in OfflineAudioContext exports. */
 function buildChain(c, destination) {
+  const inst = c.createGain();
+  const voc = c.createGain();
   const low = c.createBiquadFilter(); low.type = 'lowshelf'; low.frequency.value = 220;
   const mid = c.createBiquadFilter(); mid.type = 'peaking'; mid.frequency.value = 1200; mid.Q.value = 0.8;
   const high = c.createBiquadFilter(); high.type = 'highshelf'; high.frequency.value = 4500;
@@ -147,19 +170,25 @@ function buildChain(c, destination) {
   const wet = c.createGain();
   const verb = c.createConvolver(); verb.buffer = makeImpulse(c);
   const master = c.createGain();
+  inst.connect(low); voc.connect(low);
   low.connect(mid); mid.connect(high);
   high.connect(dry); dry.connect(master);
   high.connect(verb); verb.connect(wet); wet.connect(master);
   master.connect(destination);
   return {
-    input: low,
-    set(s) {
+    inst,
+    voc,
+    set(s, gains) {
       low.gain.value = s.bass;
       mid.gain.value = s.mid;
       high.gain.value = s.treble;
       dry.gain.value = 1 - 0.35 * s.reverb;
       wet.gain.value = 0.55 * s.reverb;
       master.gain.value = s.volume;
+      if (gains) {
+        inst.gain.setTargetAtTime(gains.inst, c.currentTime, 0.015);
+        voc.gain.setTargetAtTime(gains.voc, c.currentTime, 0.015);
+      }
     },
   };
 }
@@ -168,19 +197,103 @@ const analyser = ctx.createAnalyser();
 analyser.fftSize = 1024;
 analyser.connect(ctx.destination);
 const chain = buildChain(ctx, analyser);
-chain.set(state.shape);
+
+function laneGain(name, forExport = false) {
+  const m = state.mixer;
+  if (state.ab && !forExport) return 1;
+  const l = m[name];
+  if (m.inst.solo || m.voc.solo) return l.solo ? l.vol : 0;
+  return l.mute ? 0 : l.vol;
+}
+function applyMix() {
+  chain.set(state.shape, { inst: laneGain('inst'), voc: laneGain('voc') });
+  $('laneInst').classList.toggle('muted', laneGain('inst') === 0);
+  $('laneVoc').classList.toggle('muted', laneGain('voc') === 0);
+}
+applyMix();
+
+// ------------------------------------------------------------------ knobs
+
+/** Turns each `input.knob` range into a rotary knob: vertical drag, wheel, keys, double-click reset. */
+function initKnobs() {
+  for (const input of document.querySelectorAll('input.knob')) {
+    const ui = document.createElement('div');
+    ui.className = 'knob-ui';
+    ui.innerHTML = '<div class="cap"></div>';
+    input.before(ui);
+    const min = +input.min, max = +input.max, step = +input.step || 1;
+    const bipolar = min < 0 && max > 0;
+    if (bipolar) ui.classList.add('bipolar');
+    const paint = () => {
+      const f = (input.value - min) / (max - min);
+      ui.style.setProperty('--rot', `${-135 + f * 270}deg`);
+      if (bipolar) {
+        const z = (0 - min) / (max - min);
+        ui.style.setProperty('--a0', `${Math.min(f, z) * 270}deg`);
+        ui.style.setProperty('--a1', `${Math.max(f, z) * 270}deg`);
+      } else {
+        ui.style.setProperty('--fill', `${f * 270}deg`);
+      }
+    };
+    input._paint = paint;
+    paint();
+    input.addEventListener('input', paint);
+    const set = (v) => {
+      const q = Math.min(max, Math.max(min, Math.round(v / step) * step));
+      if (+input.value === q) return false;
+      input.value = q;
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+      return true;
+    };
+    let drag = null;
+    input.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      input.focus();
+      input.setPointerCapture(e.pointerId);
+      drag = { y: e.clientY, v: +input.value, moved: false };
+    });
+    input.addEventListener('pointermove', (e) => {
+      if (!drag) return;
+      const range = max - min;
+      const fine = e.shiftKey ? 0.25 : 1;
+      if (set(drag.v + ((drag.y - e.clientY) / 160) * range * fine)) drag.moved = true;
+    });
+    const end = () => {
+      if (drag?.moved) input.dispatchEvent(new Event('change', { bubbles: true }));
+      drag = null;
+    };
+    input.addEventListener('pointerup', end);
+    input.addEventListener('pointercancel', end);
+    input.addEventListener('mousedown', (e) => e.preventDefault());
+    let wheelTimer = null;
+    input.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      if (set(+input.value + (e.deltaY < 0 ? step : -step))) {
+        clearTimeout(wheelTimer);
+        wheelTimer = setTimeout(() => input.dispatchEvent(new Event('change', { bubbles: true })), 350);
+      }
+    }, { passive: false });
+    input.addEventListener('dblclick', () => {
+      if (set(+(input.dataset.default ?? 0))) input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+  }
+}
+initKnobs();
 
 // ------------------------------------------------------------------ capture
 
 let stream = null;
+let capCtx = null; // capture runs at the device's native rate; we resample to 44.1 kHz afterwards
 let capSource = null;
 let recorder = null;
 let monitorGain = null;
 let capAnalyser = null;
 let recording = false;
+let recPaused = false;
+let recRate = 1;
 let chunksL = [];
 let chunksR = [];
-let recStart = 0;
+let recSamples = 0;
 let sourceInfo = null;
 
 async function initCapture() {
@@ -204,6 +317,8 @@ async function initCapture() {
     state.url = tab?.url || '';
     $('trackTitle').textContent = state.title;
     $('sourceInfo').textContent = 'Bound to a tab that isn\'t a YouTube watch page (or needs a reload). You can still capture: press Capture, then play the audio in that tab yourself.';
+    $('captureRate').value = '1';
+    $('captureRate').disabled = true;
   }
   const res = await chrome.runtime.sendMessage({ type: 'get-stream-id', sourceTabId });
   if (!res?.streamId) {
@@ -214,22 +329,24 @@ async function initCapture() {
     audio: { mandatory: { chromeMediaSource: 'tab', chromeMediaSourceId: res.streamId } },
     video: false,
   });
-  await ctx.audioWorklet.addModule('capture-worklet.js');
-  capSource = ctx.createMediaStreamSource(stream);
-  recorder = new AudioWorkletNode(ctx, 'recorder', { channelCount: 2, channelCountMode: 'explicit', numberOfOutputs: 1 });
-  const sink = ctx.createGain();
+  capCtx = new AudioContext({ latencyHint: 'interactive' });
+  await capCtx.audioWorklet.addModule('capture-worklet.js');
+  capSource = capCtx.createMediaStreamSource(stream);
+  recorder = new AudioWorkletNode(capCtx, 'recorder', { channelCount: 2, channelCountMode: 'explicit', numberOfOutputs: 1 });
+  const sink = capCtx.createGain();
   sink.gain.value = 0;
-  capSource.connect(recorder).connect(sink).connect(ctx.destination);
+  capSource.connect(recorder).connect(sink).connect(capCtx.destination);
   // Tab capture mutes the tab; route it back out so the user still hears it.
-  monitorGain = ctx.createGain();
-  capSource.connect(monitorGain).connect(ctx.destination);
-  capAnalyser = ctx.createAnalyser();
+  monitorGain = capCtx.createGain();
+  capSource.connect(monitorGain).connect(capCtx.destination);
+  capAnalyser = capCtx.createAnalyser();
   capAnalyser.fftSize = 512;
   capSource.connect(capAnalyser);
   recorder.port.onmessage = (e) => {
-    if (!recording) return;
+    if (!recording || recPaused) return;
     chunksL.push(e.data[0]);
     chunksR.push(e.data[1]);
+    recSamples += e.data[0].length;
   };
   $('captureBtn').disabled = false;
   meterLoop();
@@ -242,7 +359,7 @@ function meterLoop() {
     let peak = 0;
     for (const v of buf) peak = Math.max(peak, Math.abs(v));
     $('meterFill').style.width = `${Math.min(100, peak * 110)}%`;
-    if (recording) $('captureTimer').textContent = fmt((performance.now() - recStart) / 1000);
+    if (recording) $('captureTimer').textContent = `${fmt((recSamples / capCtx.sampleRate) * recRate)}${sourceInfo?.duration ? ` / ${fmt(sourceInfo.duration)}` : ''}`;
     requestAnimationFrame(tick);
   };
   tick();
@@ -251,26 +368,42 @@ function meterLoop() {
 $('monitorChk').addEventListener('change', (e) => {
   if (monitorGain) monitorGain.gain.value = e.target.checked ? 1 : 0;
 });
+$('captureRate').addEventListener('change', (e) => {
+  const r = +e.target.value;
+  const cutoff = Math.round(SR / 2 / r / 100) / 10;
+  $('rateHint').textContent = r === 1
+    ? 'Audio is recorded from the tab as it plays. Nothing is downloaded from YouTube.'
+    : `Plays the video at ${r}× and slows the recording back down: ${Math.round(100 / r)}% of the wait, but detail above about ${cutoff} kHz is lost.`;
+});
 
 $('captureBtn').addEventListener('click', async () => {
-  await ctx.resume();
+  await Promise.all([ctx.resume(), capCtx.resume()]);
   stopPlayback();
   chunksL = [];
   chunksR = [];
+  recSamples = 0;
+  recPaused = false;
+  recRate = sourceInfo?.hasVideo ? +$('captureRate').value : 1;
   recording = true;
-  recStart = performance.now();
   recorder.port.postMessage('start');
   $('captureBtn').disabled = true;
   $('stopBtn').disabled = false;
-  $('captureBtn').textContent = '● Recording…';
+  $('captureRate').disabled = true;
+  $('captureBtn').textContent = recRate === 1 ? '● Recording…' : `● Recording at ${recRate}×…`;
+  led('recLed', 'rec');
   if (sourceInfo?.hasVideo) {
-    const r = await chrome.tabs.sendMessage(sourceTabId, { cmd: 'restart-and-play' }).catch((e) => ({ error: String(e) }));
-    if (r?.error) banner(`Couldn't start the video automatically (${r.error}). Press play in the YouTube tab.`);
+    const r = await chrome.tabs.sendMessage(sourceTabId, { cmd: 'restart-and-play', rate: recRate }).catch((e) => ({ error: String(e) }));
+    if (r?.error) {
+      recRate = 1;
+      banner(`Couldn't start the video automatically (${r.error}). Press play in the YouTube tab.`);
+    }
   }
 });
 
 chrome.runtime.onMessage.addListener((msg, sender) => {
-  if (msg?.type === 'source-ended' && sender.tab?.id === sourceTabId && recording) finishCapture();
+  if (sender.tab?.id !== sourceTabId || !recording) return;
+  if (msg?.type === 'source-ended') finishCapture();
+  if (msg?.type === 'source-state') recPaused = msg.state === 'waiting';
 });
 $('stopBtn').addEventListener('click', () => finishCapture());
 
@@ -280,7 +413,9 @@ async function finishCapture() {
   recorder.port.postMessage('stop');
   $('stopBtn').disabled = true;
   $('captureBtn').disabled = false;
+  $('captureRate').disabled = !sourceInfo?.hasVideo;
   $('captureBtn').textContent = '● Capture again';
+  led('recLed', '');
   if (sourceInfo?.hasVideo) chrome.tabs.sendMessage(sourceTabId, { cmd: 'pause' }).catch(() => {});
   const join = (chunks) => {
     const total = chunks.reduce((n, c) => n + c.length, 0);
@@ -291,6 +426,8 @@ async function finishCapture() {
   };
   let left = join(chunksL);
   let right = join(chunksR);
+  chunksL = [];
+  chunksR = [];
   // Trim leading/trailing silence.
   const thr = 1e-3;
   let a = 0, b = left.length;
@@ -298,9 +435,18 @@ async function finishCapture() {
   while (b > a && Math.abs(left[b - 1]) < thr && Math.abs(right[b - 1]) < thr) b--;
   left = left.slice(a, b);
   right = right.slice(a, b);
-  if (left.length < state.sr * 2) {
+  const capSR = capCtx.sampleRate;
+  if (left.length < (capSR * 2) / recRate) {
     banner('Captured less than 2 seconds of audio. Make sure the video is playing and its tab isn\'t muted, then try again.', 'error');
     return;
+  }
+  // Convert to the studio's 44.1 kHz. With fast capture the video played faster
+  // with pitch correction off, which is plain resampling, so stretching it back by
+  // the same factor restores the original pitch and timing exactly.
+  const ratio = capSR / (SR * recRate);
+  if (Math.abs(ratio - 1) > 1e-6) {
+    const res = await dsp('resample', { channels: [left, right], ratio }, [left.buffer, right.buffer]);
+    [left, right] = res.channels;
   }
   await loadOriginal(left, right);
 }
@@ -326,13 +472,13 @@ $('fileInput').addEventListener('change', async (e) => {
 async function loadOriginal(left, right) {
   stopPlayback();
   state.original = { left, right };
-  state.instrumental = null;
-  state.vocals = null;
+  state.stems = null;
   state.rendered = null;
   state.offset = 0;
-  $('lenLabel').textContent = fmt(left.length / state.sr);
+  drawLanes();
+  $('lenLabel').textContent = fmt(left.length / SR);
   $('separateBtn').disabled = false;
-  dsp('analyze', { left: left.slice(), right: right.slice(), sampleRate: state.sr }).then((a) => {
+  dsp('analyze', { left: left.slice(), right: right.slice(), sampleRate: SR }).then((a) => {
     state.analysis = a;
     updateShapeLabels();
   });
@@ -340,6 +486,26 @@ async function loadOriginal(left, right) {
 }
 
 // ------------------------------------------------------------------ separation
+
+function setEngine(engine) {
+  state.engine = engine;
+  for (const b of $('engineSeg').querySelectorAll('button')) {
+    const on = b.dataset.engine === engine;
+    b.classList.toggle('on', on);
+    b.setAttribute('aria-checked', String(on));
+  }
+  $('aiOptions').hidden = engine !== 'ai';
+  $('dspTuning').hidden = engine !== 'dsp';
+  $('sepHint').textContent = engine === 'ai'
+    ? 'The AI engine splits the song into an instrumental and a vocal stem automatically. No settings to tune.'
+    : 'Cancels what\'s mixed dead-centre (the lead vocal) inside the vocal band, keeping stereo instruments, bass and kick. Fast, but tune it per track.';
+}
+$('engineSeg').addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-engine]');
+  if (!b) return;
+  setEngine(b.dataset.engine);
+  chrome.storage.local.set({ engine: b.dataset.engine });
+});
 
 function sepOptions() {
   return {
@@ -360,65 +526,104 @@ for (const [id, out, f] of [
 
 $('separateBtn').addEventListener('click', () => runSeparation());
 
+async function separateAI(onStatus) {
+  const l = state.original.left.slice();
+  const r = state.original.right.slice();
+  const res = await sep('separate', { left: l, right: r, model: 'inst-hq4', denoise: $('maxQuality').checked, prefer: state.sepBackend },
+    [l.buffer, r.buffer], (m) => {
+      if (m.stage === 'download') onStatus(m.p * 0.25, `Downloading the AI model (once): ${(m.bytes / 1048576).toFixed(0)} / ${(m.total / 1048576).toFixed(0)} MB`);
+      else if (m.stage === 'init' || m.stage === 'load') onStatus(0.25, 'Starting the AI model…');
+      else if (m.stage === 'separate') {
+        const eta = m.p > 0.04 && m.elapsed ? Math.max(0, (m.elapsed / m.p) * (1 - m.p) / 1000) : null;
+        onStatus(0.25 + m.p * 0.75, `Separating on ${backendName(m.backend)}: ${Math.round(m.p * 100)}%${eta != null ? ` · about ${fmt(eta)} left` : ''}`);
+      }
+    });
+  return { inst: res.instrumental, voc: res.vocals, label: `MDX-Net · ${backendName(res.backend)}`, seconds: res.seconds };
+}
+function backendName(b = '') {
+  return b === 'webgpu' ? 'WebGPU' : b.startsWith('wasm') ? `CPU${b.includes('×') ? ` (${b.split('×')[1]} threads)` : ''}` : b;
+}
+
+async function separateDSP(onStatus) {
+  const l = state.original.left.slice();
+  const r = state.original.right.slice();
+  const res = await dsp('separate', { left: l, right: r, sampleRate: SR, options: sepOptions() }, [l.buffer, r.buffer], (p) => onStatus(p, `Separating: ${Math.round(p * 100)}%`));
+  if (res.stereoCorrelation > 0.97) {
+    banner('This audio is (almost) mono, so centre cancelling also removes instruments in the vocal band. Switch to the AI engine for mono sources.');
+  }
+  return { inst: [res.left, res.right], voc: [res.vocals], label: 'Centre-cancel DSP' };
+}
+
 async function runSeparation() {
   if (!state.original) return;
   const btn = $('separateBtn');
-  busy(btn, true, 'Extracting…');
+  busy(btn, true, 'Separating…');
+  led('sepLed', 'busy');
   setProgress($('sepProgress'), 0);
+  const onStatus = (p, text) => { setProgress($('sepProgress'), p); $('sepHint').textContent = text; };
+  const t0 = performance.now();
   try {
-    const l = state.original.left.slice();
-    const r = state.original.right.slice();
-    const res = await dsp('separate', { left: l, right: r, sampleRate: state.sr, options: sepOptions() }, [l.buffer, r.buffer], (p) =>
-      setProgress($('sepProgress'), p)
-    );
-    state.instrumental = { left: res.left, right: res.right };
-    state.vocals = res.vocals;
-    if (res.stereoCorrelation > 0.97) {
-      banner('This audio is (almost) mono, so cancelling the centre also removes instruments in the vocal band. Try a lower strength, or a stereo upload of the song.');
+    let res;
+    if (state.engine === 'ai') {
+      try {
+        res = await separateAI(onStatus);
+      } catch (e) {
+        console.error(e);
+        banner(`The AI engine couldn't run here (${e.message}). Used the fast DSP engine instead.`, 'error');
+        res = await separateDSP(onStatus);
+      }
+    } else {
+      res = await separateDSP(onStatus);
     }
-    $('sepHint').textContent = `Done. Stereo correlation ${res.stereoCorrelation.toFixed(2)}. Compare with the Original/Vocals tabs; raise “Vocal focus” if vocals leak, lower it if instruments thin out.`;
-    for (const b of $('sourceSeg').querySelectorAll('button')) b.disabled = false;
-    for (const id of ['playBtn', 'dlInstrumental', 'dlVocals']) $(id).disabled = false;
+    state.stems = { inst: res.inst, voc: res.voc };
+    state.engineUsed = res.label;
+    $('engineLabel').textContent = res.label;
+    const secs = ((performance.now() - t0) / 1000).toFixed(0);
+    $('sepHint').textContent = res.label.startsWith('MDX')
+      ? `Separated with ${res.label} in ${secs} s. Solo the vocal lane to hear what was removed.`
+      : `Separated in ${secs} s. Solo the vocal lane to check: raise “Vocal focus” if vocals leak, lower it if instruments thin out.`;
+    for (const id of ['playBtn', 'rewindBtn', 'abBtn', 'dlInstrumental', 'dlVocals', 'dlMp4']) $(id).disabled = false;
     $('transcribeBtn').disabled = !state.aiReady;
     $('saveBtn').disabled = !state.aiReady;
+    led('sepLed', 'on');
     state.rendered = null;
     await render();
   } catch (e) {
+    led('sepLed', '');
     banner(`Separation failed: ${e.message}`, 'error');
   } finally {
-    busy(btn, false, 'Re-extract with these settings');
+    busy(btn, false, 'Re-run separation');
     setProgress($('sepProgress'), null);
   }
 }
 
 // ------------------------------------------------------------------ render (pitch/tempo)
 
-function sourceChannels(src) {
-  if (src === 'original') return [state.original.left, state.original.right];
-  if (src === 'vocals') return [state.vocals];
-  return [state.instrumental.left, state.instrumental.right];
-}
-
-async function renderBuffer(src, shape, onProgress) {
-  const chans = sourceChannels(src);
-  let out;
-  if (shape.semitones === 0 && shape.cents === 0 && shape.tempo === 1) {
-    out = chans;
-  } else {
-    const copies = chans.map((c) => c.slice());
+/** Pitch/tempo both stems in one worker pass. Returns { inst: AudioBuffer, voc: AudioBuffer }. */
+async function renderStems(shape, onProgress) {
+  const { inst, voc } = state.stems;
+  let outInst = inst;
+  let outVoc = voc;
+  if (shape.semitones !== 0 || shape.cents !== 0 || shape.tempo !== 1) {
+    const copies = [...inst, ...voc].map((c) => c.slice());
     const res = await dsp('pitchTempo', { channels: copies, params: { semitones: shape.semitones, cents: shape.cents, tempo: shape.tempo } },
       copies.map((c) => c.buffer), onProgress);
-    out = res.channels;
+    outInst = res.channels.slice(0, inst.length);
+    outVoc = res.channels.slice(inst.length);
   }
-  const buf = ctx.createBuffer(Math.max(1, out.length), out[0].length, state.sr);
-  out.forEach((c, i) => buf.copyToChannel(c, i));
-  return buf;
+  const toBuffer = (chs) => {
+    const buf = ctx.createBuffer(2, chs[0].length, SR);
+    buf.copyToChannel(chs[0], 0);
+    buf.copyToChannel(chs[1] || chs[0], 1);
+    return buf;
+  };
+  return { inst: toBuffer(outInst), voc: toBuffer(outVoc) };
 }
 
 function peaksOf(buffer, width) {
   const peaks = new Float32Array(width);
   const d0 = buffer.getChannelData(0);
-  const d1 = buffer.numberOfChannels > 1 ? buffer.getChannelData(1) : d0;
+  const d1 = buffer.getChannelData(1);
   const step = Math.max(1, Math.floor(buffer.length / width));
   for (let x = 0; x < width; x++) {
     let m = 0;
@@ -430,9 +635,9 @@ function peaksOf(buffer, width) {
 }
 
 async function render() {
-  if (!state.instrumental) return;
+  if (!state.stems) return;
   const s = state.shape;
-  const key = `${state.src}|${s.semitones}|${s.cents}|${s.tempo}`;
+  const key = `${s.semitones}|${s.cents}|${s.tempo}`;
   if (state.rendered?.key === key) return;
   const token = ++state.renderToken;
   const wasPlaying = state.playing;
@@ -440,15 +645,14 @@ async function render() {
   $('renderState').textContent = 'Rendering…';
   $('renderState').classList.add('spin');
   try {
-    const buffer = await renderBuffer(state.src, s, (p) => { $('renderState').textContent = `Rendering ${Math.round(p * 100)}%`; });
+    const bufs = await renderStems(s, (p) => { $('renderState').textContent = `Rendering ${Math.round(p * 100)}%`; });
     if (token !== state.renderToken) return; // superseded
-    const canvas = $('wave');
-    state.rendered = { key, buffer, tempo: s.tempo, peaks: peaksOf(buffer, Math.max(1, Math.round(canvas.clientWidth * devicePixelRatio)) || 800) };
+    state.rendered = { key, ...bufs, tempo: s.tempo, duration: bufs.inst.duration, peaks: {} };
     updateLyricTimes();
     stopPlayback(true);
-    state.offset = Math.min(origPos / s.tempo, buffer.duration);
+    state.offset = Math.min(origPos / s.tempo, bufs.inst.duration);
     if (wasPlaying) startPlayback();
-    drawWave();
+    drawLanes();
   } catch (e) {
     banner(`Render failed: ${e.message}`, 'error');
   } finally {
@@ -466,41 +670,53 @@ function currentPosition() {
 }
 
 function startPlayback() {
-  if (!state.rendered) return;
-  const node = ctx.createBufferSource();
-  node.buffer = state.rendered.buffer;
-  node.connect(chain.input);
-  if (state.offset >= node.buffer.duration - 0.05) state.offset = 0;
-  node.start(0, state.offset);
-  state.startAt = ctx.currentTime - state.offset;
-  state.node = node;
+  const r = state.rendered;
+  if (!r) return;
+  if (state.offset >= r.duration - 0.05) state.offset = 0;
+  const when = ctx.currentTime + 0.02;
+  const mk = (buf, dest) => {
+    const n = ctx.createBufferSource();
+    n.buffer = buf;
+    n.connect(dest);
+    n.start(when, state.offset);
+    return n;
+  };
+  const nodes = [mk(r.inst, chain.inst), mk(r.voc, chain.voc)];
+  state.startAt = when - state.offset;
+  state.nodes = nodes;
   state.playing = true;
-  node.onended = () => {
-    if (state.node !== node) return;
+  nodes[0].onended = () => {
+    if (state.nodes !== nodes) return;
     state.playing = false;
     state.offset = 0;
-    state.node = null;
-    $('playBtn').textContent = '▶';
+    state.nodes = null;
+    setPlayIcon();
   };
-  $('playBtn').textContent = '❚❚';
+  setPlayIcon();
 }
 
 function stopPlayback(keepPosition = true) {
-  if (state.node) {
-    state.offset = keepPosition ? currentPosition() : 0;
-    const n = state.node;
-    state.node = null;
-    try { n.stop(); } catch {}
+  if (state.nodes) {
+    state.offset = keepPosition ? Math.max(0, currentPosition()) : 0;
+    const ns = state.nodes;
+    state.nodes = null;
+    for (const n of ns) { try { n.stop(); } catch {} }
   }
   state.playing = false;
-  $('playBtn').textContent = '▶';
+  setPlayIcon();
+}
+function setPlayIcon() {
+  $('playBtn').textContent = state.playing ? '❚❚' : '▶';
+  $('playBtn').classList.toggle('playing', state.playing);
+  $('playBtn').setAttribute('aria-label', state.playing ? 'Pause' : 'Play');
 }
 
 function seek(sec) {
   const was = state.playing;
   stopPlayback();
-  state.offset = Math.max(0, Math.min(sec, state.rendered?.buffer.duration || 0));
+  state.offset = Math.max(0, Math.min(sec, state.rendered?.duration || 0));
   if (was) startPlayback();
+  drawLanes();
 }
 
 $('playBtn').addEventListener('click', async () => {
@@ -508,66 +724,106 @@ $('playBtn').addEventListener('click', async () => {
   if (state.playing) stopPlayback();
   else startPlayback();
 });
+$('rewindBtn').addEventListener('click', () => seek(0));
 document.addEventListener('keydown', (e) => {
-  if (e.code === 'Space' && !e.target.closest('input, [contenteditable], select, textarea, button') && state.rendered) {
+  if (e.target.closest('input:not(.knob), [contenteditable], select, textarea')) return;
+  if (e.code === 'Space' && !e.target.closest('button') && state.rendered) {
     e.preventDefault();
     $('playBtn').click();
+  } else if (e.code === 'Home' && state.rendered) {
+    seek(0);
   }
 });
 
-$('sourceSeg').addEventListener('click', (e) => {
-  const b = e.target.closest('button[data-src]');
-  if (!b || b.disabled) return;
-  state.src = b.dataset.src;
-  for (const x of $('sourceSeg').querySelectorAll('button')) x.classList.toggle('on', x === b);
-  render();
+// A/B: hear the full original (both stems at unity) without touching the mixer.
+$('abBtn').addEventListener('click', () => {
+  state.ab = !state.ab;
+  $('abBtn').classList.toggle('on', state.ab);
+  $('abBtn').setAttribute('aria-pressed', String(state.ab));
+  applyMix();
 });
 
-$('wave').addEventListener('click', (e) => {
-  if (!state.rendered) return;
-  const r = e.currentTarget.getBoundingClientRect();
-  seek(((e.clientX - r.left) / r.width) * state.rendered.buffer.duration);
-});
+// Mixer
+for (const lane of ['inst', 'voc']) {
+  const vol = $(`${lane}Vol`);
+  vol.addEventListener('input', () => {
+    state.mixer[lane].vol = +vol.value / 100;
+    $(`${lane}VolOut`).textContent = vol.value;
+    applyMix();
+  });
+  for (const kind of ['mute', 'solo']) {
+    const btn = $(`${lane}${kind === 'mute' ? 'Mute' : 'Solo'}`);
+    btn.addEventListener('click', () => {
+      state.mixer[lane][kind] = !state.mixer[lane][kind];
+      btn.classList.toggle('on', state.mixer[lane][kind]);
+      btn.setAttribute('aria-pressed', String(state.mixer[lane][kind]));
+      applyMix();
+      drawLanes();
+    });
+  }
+}
 
-function drawWave() {
-  const c = $('wave');
-  c.width = Math.max(1, Math.round(c.clientWidth * devicePixelRatio));
-  c.height = Math.round(110 * devicePixelRatio);
-  const w = c.width;
-  const h = c.height;
-  const g = c.getContext('2d');
+for (const id of ['waveInst', 'waveVoc']) {
+  $(id).addEventListener('click', (e) => {
+    if (!state.rendered) return;
+    const r = e.currentTarget.getBoundingClientRect();
+    seek(((e.clientX - r.left) / r.width) * state.rendered.duration);
+  });
+}
+
+function drawLane(canvas, name, color, dim) {
+  const dpr = devicePixelRatio;
+  const w = Math.max(1, Math.round(canvas.clientWidth * dpr));
+  const h = Math.round(78 * dpr);
+  if (canvas.width !== w) canvas.width = w;
+  if (canvas.height !== h) canvas.height = h;
+  const g = canvas.getContext('2d');
   g.clearRect(0, 0, w, h);
+  // grid
+  g.fillStyle = 'rgba(255,255,255,0.035)';
   const r = state.rendered;
+  const dur = r?.duration || (state.original ? state.original.left.length / SR : 0);
+  if (dur) {
+    const stepSec = dur > 240 ? 30 : dur > 90 ? 15 : 5;
+    for (let s = stepSec; s < dur; s += stepSec) g.fillRect(Math.round((s / dur) * w), 0, 1, h);
+  }
   if (!r) return;
-  if (r.peaks.length !== w) r.peaks = peaksOf(r.buffer, w);
-  const prog = currentPosition() / r.buffer.duration;
+  if (r.peaks[name]?.length !== w) r.peaks[name] = peaksOf(r[name], w);
+  const peaks = r.peaks[name];
+  const prog = currentPosition() / r.duration;
   const mid = h / 2;
   for (let x = 0; x < w; x++) {
-    const p = r.peaks[x] * mid * 0.95;
-    g.fillStyle = x / w < prog ? '#7c5cff' : '#3a4258';
+    const p = Math.min(1, peaks[x]) * mid * 0.92;
+    g.fillStyle = x / w < prog ? color : dim;
     g.fillRect(x, mid - p, 1, Math.max(1, p * 2));
   }
-  // Lyric line markers.
-  if (state.lyrics.length) {
-    g.fillStyle = 'rgba(34,211,166,0.55)';
+  if (name === 'voc' && state.lyrics.length) {
+    g.fillStyle = 'rgba(34,211,166,0.75)';
     for (const l of state.lyrics) {
-      const x = (l.start / r.tempo / r.buffer.duration) * w;
-      g.fillRect(x, h - 6 * devicePixelRatio, 1 * devicePixelRatio, 6 * devicePixelRatio);
+      const x = (l.start / r.tempo / r.duration) * w;
+      g.fillRect(x, h - 7 * dpr, 2 * dpr, 7 * dpr);
     }
   }
+  // playhead
+  g.fillStyle = '#ffffff';
+  g.fillRect(Math.round(prog * w), 0, Math.max(1, dpr), h);
+}
+function drawLanes() {
+  drawLane($('waveInst'), 'inst', '#9479ff', '#3b3566');
+  drawLane($('waveVoc'), 'voc', '#ff86bd', '#5a3348');
 }
 
 function frame() {
   if (state.rendered) {
     const pos = currentPosition();
-    $('posLabel').textContent = `${fmt(pos)} / ${fmt(state.rendered.buffer.duration)}`;
-    if (state.playing) drawWave();
+    $('posLabel').textContent = `${fmtT(Math.max(0, pos))} / ${fmt(state.rendered.duration)}`;
+    if (state.playing) drawLanes();
     highlightLyric(pos * state.rendered.tempo);
   }
   requestAnimationFrame(frame);
 }
 requestAnimationFrame(frame);
-addEventListener('resize', () => state.rendered && drawWave());
+addEventListener('resize', () => drawLanes());
 
 // ------------------------------------------------------------------ shaping controls
 
@@ -592,23 +848,24 @@ for (const [name, c] of Object.entries(shapeControls)) {
   el.addEventListener('input', () => {
     state.shape[name] = c.read(el.value);
     $(c.out).textContent = c.fmt(state.shape[name]);
-    if (!c.heavy) chain.set(state.shape);
+    if (!c.heavy) applyMix();
     updateShapeLabels();
   });
   if (c.heavy) el.addEventListener('change', scheduleRender);
 }
 $('volume').addEventListener('input', (e) => {
   state.shape.volume = +e.target.value / 100;
-  chain.set(state.shape);
+  applyMix();
 });
 
 function applyShape(s) {
   Object.assign(state.shape, s);
   for (const [name, c] of Object.entries(shapeControls)) {
     $(name).value = c.write(state.shape[name]);
+    $(name)._paint?.();
     $(c.out).textContent = c.fmt(state.shape[name]);
   }
-  chain.set(state.shape);
+  applyMix();
   updateShapeLabels();
   scheduleRender();
 }
@@ -619,23 +876,26 @@ $('bpmApply').addEventListener('click', () => {
   const target = +$('targetBpm').value;
   const bpm = state.analysis?.bpm;
   if (!bpm || !target) return;
-  applyShape({ tempo: Math.min(1.5, Math.max(0.5, target / bpm)) });
+  applyShape({ tempo: Math.round(Math.min(1.5, Math.max(0.5, target / bpm)) * 100) / 100 });
 });
 
+function keySummary() {
+  const a = state.analysis;
+  const s = state.shape;
+  if (!a?.key) return '';
+  const shift = s.semitones + s.cents / 100;
+  return Math.round(shift) === 0 ? a.key.name : `${a.key.name} → ${transposeKey(a.key, shift)}`;
+}
 function updateShapeLabels() {
   const a = state.analysis;
   const s = state.shape;
-  if (a?.key) {
-    const shift = s.semitones + s.cents / 100;
-    const k = transposeKey(a.key, shift);
-    $('keyLabel').textContent = Math.round(shift) === 0 ? a.key.name : `${a.key.name} → ${k}`;
-  }
+  if (a?.key) $('keyLabel').textContent = keySummary();
   if (a?.bpm) {
     const now = Math.round(a.bpm * s.tempo * 10) / 10;
-    $('bpmLabel').textContent = s.tempo === 1 ? `${a.bpm} BPM` : `${a.bpm} → ${now} BPM`;
+    $('bpmLabel').textContent = s.tempo === 1 ? `${a.bpm} BPM` : `${a.bpm} → ${now}`;
     $('targetBpm').placeholder = String(now);
   }
-  if (state.original) $('lenLabel').textContent = fmt(state.original.left.length / state.sr / s.tempo);
+  if (state.original) $('lenLabel').textContent = fmt(state.original.left.length / SR / s.tempo);
 }
 
 // AI remix assistant (hybrid, text-only -> on-device when available)
@@ -709,7 +969,7 @@ function renderLyrics() {
   $('lyricsEmpty').hidden = has;
   $('dlLrc').disabled = $('dlTxt').disabled = !has;
   state.activeLine = -1;
-  drawWave();
+  drawLanes();
 }
 function updateLyricTimes() {
   const t = state.rendered?.tempo || 1;
@@ -758,25 +1018,21 @@ $('selectAll').addEventListener('change', (e) => {
 });
 
 $('transcribeBtn').addEventListener('click', async () => {
-  if (!state.vocals) return;
+  if (!state.stems) return;
   const btn = $('transcribeBtn');
   const full = $('useFullMix').checked;
   const { maxTranscribeMinutes } = AI.getLimits();
-  const seconds = state.vocals.length / state.sr;
+  const seconds = state.original.left.length / SR;
   if (seconds > maxTranscribeMinutes * 60) {
     banner(`Tracks up to ${maxTranscribeMinutes} minutes can be transcribed; this one is ${fmt(seconds)}.`, 'error');
     return;
   }
   busy(btn, true, 'Transcribing…');
   try {
-    let channel;
-    if (full) {
-      channel = new Float32Array(state.original.left.length);
-      for (let i = 0; i < channel.length; i++) channel[i] = 0.5 * (state.original.left[i] + state.original.right[i]);
-    } else {
-      channel = state.vocals.slice();
-    }
-    const { wav } = await dsp('speechWav', { channel, sampleRate: state.sr }, [channel.buffer]);
+    const srcs = full ? [state.original.left, state.original.right] : state.stems.voc;
+    const channel = new Float32Array(srcs[0].length);
+    for (const s of srcs) for (let i = 0; i < channel.length; i++) channel[i] += s[i] / srcs.length;
+    const { wav } = await dsp('speechWav', { channel, sampleRate: SR }, [channel.buffer]);
     const r = await AI.transcribeLyrics(b64(wav), { seconds, title: state.title, isolated: !full });
     if (!r.lines.length) {
       banner('No lyrics found. If the track has vocals, try “Use full mix” and transcribe again.');
@@ -842,21 +1098,29 @@ $('customInstr').addEventListener('keydown', (e) => e.key === 'Enter' && $('cust
 
 // ------------------------------------------------------------------ export
 
-async function renderExport(src) {
-  const buf = await renderBuffer(src, state.shape, (p) => setProgress($('exportProgress'), p * 0.7));
+/** Renders what the mixer plays (stems at their levels, pitch/tempo, EQ, reverb) to stereo. */
+async function renderMix(onProgress) {
+  const bufs = await renderStems(state.shape, (p) => onProgress?.(p * 0.7));
   const tail = state.shape.reverb > 0 ? 2.5 : 0;
-  const off = new OfflineAudioContext(2, Math.ceil((buf.duration + tail) * state.sr), state.sr);
+  const off = new OfflineAudioContext(2, Math.ceil((bufs.inst.duration + tail) * SR), SR);
   const c = buildChain(off, off.destination);
-  c.set({ ...state.shape, volume: state.shape.volume });
-  const node = off.createBufferSource();
-  node.buffer = buf;
-  node.connect(c.input);
-  node.start();
+  c.set(state.shape);
+  c.inst.gain.value = laneGain('inst', true);
+  c.voc.gain.value = laneGain('voc', true);
+  for (const [buf, dest] of [[bufs.inst, c.inst], [bufs.voc, c.voc]]) {
+    const n = off.createBufferSource();
+    n.buffer = buf;
+    n.connect(dest);
+    n.start();
+  }
   const rendered = await off.startRendering();
-  setProgress($('exportProgress'), 0.85);
-  const chans = [rendered.getChannelData(0).slice(), rendered.getChannelData(1).slice()];
-  const { wav } = await dsp('wav', { channels: chans, sampleRate: state.sr }, chans.map((x) => x.buffer));
-  return wav;
+  onProgress?.(0.85);
+  return [rendered.getChannelData(0).slice(), rendered.getChannelData(1).slice()];
+}
+function mixName() {
+  const v = laneGain('voc', true) > 0;
+  const i = laneGain('inst', true) > 0;
+  return i && !v ? 'instrumental' : v && !i ? 'vocals' : 'practice mix';
 }
 function shapeSuffix() {
   const s = state.shape;
@@ -869,8 +1133,9 @@ $('dlInstrumental').addEventListener('click', async () => {
   const btn = $('dlInstrumental');
   busy(btn, true);
   try {
-    const wav = await renderExport('instrumental');
-    download(wav, `${safeName(state.title)} - instrumental${shapeSuffix()}.wav`, 'audio/wav');
+    const chans = await renderMix((p) => setProgress($('exportProgress'), p));
+    const { wav } = await dsp('wav', { channels: chans, sampleRate: SR }, chans.map((x) => x.buffer));
+    download(wav, `${safeName(state.title)} - ${mixName()}${shapeSuffix()}.wav`, 'audio/wav');
   } catch (e) {
     banner(`Export failed: ${e.message}`, 'error');
   } finally {
@@ -879,8 +1144,8 @@ $('dlInstrumental').addEventListener('click', async () => {
   }
 });
 $('dlVocals').addEventListener('click', async () => {
-  const v = state.vocals.slice();
-  const { wav } = await dsp('wav', { channels: [v], sampleRate: state.sr }, [v.buffer]);
+  const v = state.stems.voc.map((c) => c.slice());
+  const { wav } = await dsp('wav', { channels: v, sampleRate: SR }, v.map((c) => c.buffer));
   download(wav, `${safeName(state.title)} - vocal stem.wav`, 'audio/wav');
 });
 function lyricsForExport() {
@@ -894,6 +1159,41 @@ $('dlLrc').addEventListener('click', () => {
 });
 $('dlTxt').addEventListener('click', () => {
   download(state.lyrics.map((l) => l.text).join('\n'), `${safeName(state.title)} - lyrics.txt`, 'text/plain');
+});
+
+$('dlMp4').addEventListener('click', async () => {
+  const btn = $('dlMp4');
+  busy(btn, true, 'Rendering video…');
+  stopPlayback();
+  try {
+    const chans = await renderMix((p) => setProgress($('exportProgress'), p * 0.25));
+    const s = state.shape;
+    const bits = [mixName().replace(/^./, (c) => c.toUpperCase())];
+    const key = keySummary();
+    if (key) bits.push(`Key ${key}`);
+    if (s.tempo !== 1) bits.push(`${Math.round(s.tempo * 100)}% speed`);
+    if (state.analysis?.bpm) bits.push(`${Math.round(state.analysis.bpm * s.tempo)} BPM`);
+    const t0 = performance.now();
+    const blob = await renderKaraokeMp4({
+      channels: chans,
+      sampleRate: SR,
+      lyrics: lyricsForExport(),
+      title: state.title || 'Untitled',
+      subtitle: bits.join(' · '),
+      onProgress: (p) => {
+        setProgress($('exportProgress'), 0.25 + p * 0.75);
+        const el = (performance.now() - t0) / 1000;
+        $('exportHint').textContent = p > 0.1 ? `Encoding karaoke video: ${Math.round(p * 100)}% · about ${fmt((el / p) * (1 - p))} left` : 'Encoding karaoke video…';
+      },
+    });
+    download(blob, `${safeName(state.title)} - karaoke${shapeSuffix()}.mp4`, 'video/mp4');
+    $('exportHint').textContent = `Karaoke video ready (${(blob.size / 1048576).toFixed(1)} MB). ${state.lyrics.length ? '' : 'Tip: transcribe lyrics first to get them on screen.'}`;
+  } catch (e) {
+    banner(`Video export failed: ${e.message}`, 'error');
+  } finally {
+    busy(btn, false, '🎬 Karaoke video (MP4)');
+    setProgress($('exportProgress'), null);
+  }
 });
 
 // ------------------------------------------------------------------ library (Firestore)
@@ -976,15 +1276,16 @@ $('modeSelect').addEventListener('change', (e) => {
 });
 
 $('settingsBtn').addEventListener('click', async () => {
-  const { debugToken = '' } = await chrome.storage.local.get('debugToken');
+  const { debugToken = '', sepBackend = 'auto' } = await chrome.storage.local.get(['debugToken', 'sepBackend']);
   $('debugTokenInput').value = debugToken;
+  $('forceWasm').checked = sepBackend === 'wasm';
   const { cloudModel } = AI.getLimits();
   $('cfgInfo').textContent = AI.isConfigured() ? `Firebase configured. Cloud model: ${cloudModel}.` : 'Firebase is not configured: copy src/firebase-config.example.js to src/firebase-config.js, fill it in and rebuild.';
   $('settingsDlg').showModal();
 });
 $('saveSettings').addEventListener('click', async (e) => {
   e.preventDefault();
-  await chrome.storage.local.set({ debugToken: $('debugTokenInput').value.trim() });
+  await chrome.storage.local.set({ debugToken: $('debugTokenInput').value.trim(), sepBackend: $('forceWasm').checked ? 'wasm' : 'auto' });
   location.reload();
 });
 $('nanoDownloadBtn').addEventListener('click', async () => {
@@ -1016,7 +1317,7 @@ async function initAI() {
   if (!state.aiReady) {
     for (const id of ['vibeBtn', 'customBtn', 'nanoDownloadBtn']) $(id).disabled = true;
     for (const c of document.querySelectorAll('.chip')) c.disabled = true;
-    $('lyricsHint').textContent = 'AI features are off: Firebase isn\'t configured in this build (see README). Audio extraction and reshaping work without it.';
+    $('lyricsHint').textContent = 'AI lyric features are off: Firebase isn\'t configured in this build (see README). Separation, mixing and export work without it.';
   }
   const a = await refreshNano();
   if (a === 'downloadable' && state.aiReady) {
@@ -1024,8 +1325,17 @@ async function initAI() {
   }
 }
 
-addEventListener('beforeunload', () => stream?.getTracks().forEach((t) => t.stop()));
+async function initPrefs() {
+  const { engine = 'ai', sepBackend = 'auto' } = await chrome.storage.local.get(['engine', 'sepBackend']);
+  state.sepBackend = sepBackend;
+  setEngine(engine);
+  const cache = await caches.open('stemshift-models-v1').catch(() => null);
+  if (cache && (await cache.keys()).length) $('modelInfo').textContent = 'AI model downloaded: works offline.';
+}
+
+addEventListener('beforeunload', () => { stream?.getTracks().forEach((t) => t.stop()); capCtx?.close(); });
 
 renderLyrics();
+initPrefs();
 initAI();
 initCapture().catch((e) => banner(`Capture setup failed: ${e.message}`, 'error'));

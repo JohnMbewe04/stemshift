@@ -12,7 +12,9 @@
   },
   "license": "Apache-2.0",
   "dependencies": {
-    "firebase": "^13.4.0"
+    "firebase": "^13.4.0",
+    "mp4-muxer": "^5.2.2",
+    "onnxruntime-web": "^1.31.1"
   },
   "devDependencies": {
     "esbuild": "^0.28.2"

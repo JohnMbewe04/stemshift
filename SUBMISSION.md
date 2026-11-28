@@ -17,24 +17,24 @@
 | Time | Show | Say |
 |---|---|---|
 | 0:00 | A YouTube song playing | "You want to sing this, but in your key, at your pace, with lyrics you can actually use. StemShift does it inside Chrome." |
-| 0:15 | Click the icon; the studio opens; click "Capture from start"; the meter moves | "One click binds the studio to the tab. It rewinds the video and records the audio as it plays. Nothing is downloaded." |
-| 0:40 | Extraction progress, then A/B between Original, Instrumental and Vocals | "Spectral centre-channel separation removes the lead vocal and keeps stereo instruments, bass and drums." |
+| 0:15 | Click the icon; the studio opens; pick 2× and "Capture from start"; the meter moves | "One click binds the studio to the tab. Fast capture records it at double speed and slows it back down exactly. Nothing is downloaded." |
+| 0:40 | "Separating on WebGPU"; the stem lanes fill in; solo vocals, then instrumental; A/B original | "A neural separation model runs right in the browser on the GPU. No frequencies to tune: you get a clean instrumental and a vocal stem." |
 | 1:00 | Detected key and BPM; Pitch -3; Speed 85%; key label changes | "Key and tempo are detected. Drop it three semitones for a baritone and slow it down. Pitch and speed are independent." |
 | 1:20 | Type "slowed + reverb, in A minor" into the AI remix assistant; **⚡ on-device** badge | "The remix assistant runs on Gemini Nano on-device through Firebase AI Logic, using structured JSON output." |
 | 1:40 | Transcribe; **☁ cloud** badge; lyrics with timestamps; karaoke highlight | "Audio transcription is the one task that needs the cloud. The hybrid SDK sends the isolated vocal stem to Gemini." |
 | 2:05 | Select lines → "Clean explicit"; syllable counts 8/8; then Translate → Spanish | "Editing lyrics is private and runs on-device. Rewrites keep the syllable count so they still fit the melody." |
 | 2:25 | Switch mode to "Only cloud" and run one rewrite; the badge flips to cloud | "One SDK, one code path. The model runs locally when it's there and in the cloud when it isn't." |
-| 2:35 | Export WAV + .lrc; Save to library | "Export the instrumental and timed lyrics, and save to Firestore. Practice-ready in minutes." |
+| 2:35 | Export the karaoke MP4 and play a few seconds of it | "Export a karaoke video with the lyrics on screen, or WAV and .lrc. Practice-ready in minutes." |
 
 ## Description draft
 
 **StemShift** turns any song playing on YouTube into a practice-ready backing track with editable lyrics, inside a Chrome extension.
 
 **What it does**
-- Captures a YouTube tab's audio and removes the lead vocal with spectral centre-channel separation. Stereo instruments, bass and drums stay in.
+- Captures a YouTube tab's audio (in real time or 2× faster) and splits it into instrumental and vocal stems with a neural separation model (UVR MDX-Net) running locally on WebGPU via ONNX Runtime Web. A studio mixer gives each stem a lane with a fader, mute and solo.
 - Detects the key and BPM. Pitch (semitones and cents) and speed change independently, with EQ and reverb on top.
 - Transcribes timestamped lyrics from the isolated vocal stem. Lyrics can be edited by hand or with AI (clean explicit content, stronger rhymes, simpler words, singable translation, themed rewrites) while keeping each line's syllable count.
-- Exports the reshaped instrumental (WAV), the vocal stem, and `.lrc` lyrics re-timed to the new tempo. Lyrics and settings can be saved to a Firestore library.
+- Exports a karaoke MP4 (lyrics highlighted in time, encoded in-browser with WebCodecs), the mix as WAV, the vocal stem, and `.lrc` lyrics re-timed to the new tempo. Lyrics and settings can be saved to a Firestore library.
 
 **How we used Firebase AI Logic hybrid inference**
 - Text tasks (lyric rewrites, the "describe a vibe → remix settings" assistant) use `InferenceMode.PREFER_ON_DEVICE`. They run on Gemini Nano through Chrome's Prompt API when it's available: private, free and offline-capable. Otherwise they fall back to cloud Gemini automatically.
@@ -45,4 +45,4 @@
 
 **Value proposition.** Singers, choirs, worship teams, music students and language learners can get a backing track in their own key and tempo, with lyrics they can use, in minutes. Lyrics stay on the device whenever possible.
 
-**Built with:** Firebase AI Logic (Web SDK v13), Gemini Nano (Chrome Prompt API), Gemini, App Check, Remote Config, Firebase Auth, Cloud Firestore, Chrome Extensions MV3 (tabCapture), Web Audio API, AudioWorklet, Web Workers, esbuild.
+**Built with:** Firebase AI Logic (Web SDK v13), Gemini Nano (Chrome Prompt API), Gemini, App Check, Remote Config, Firebase Auth, Cloud Firestore, Chrome Extensions MV3 (tabCapture), ONNX Runtime Web (WebGPU), UVR MDX-Net, WebCodecs, mp4-muxer, Web Audio API, AudioWorklet, Web Workers, esbuild.

@@ -1,6 +1,6 @@
 // DSP worker: keeps the heavy number crunching off the UI thread.
 import { separate } from './separate.js';
-import { pitchTempo } from './stretch.js';
+import { pitchTempo, resample } from './stretch.js';
 import { analyze } from './analyze.js';
 import { encodeWav, toSpeechMono } from './wav.js';
 
@@ -21,6 +21,13 @@ self.onmessage = (e) => {
       case 'pitchTempo': {
         const { channels, params } = payload;
         const out = pitchTempo(channels, params, progress);
+        result = { channels: out };
+        transfer = out.map((c) => c.buffer);
+        break;
+      }
+      case 'resample': {
+        const { channels, ratio } = payload;
+        const out = channels.map((c) => resample(c, ratio));
         result = { channels: out };
         transfer = out.map((c) => c.buffer);
         break;

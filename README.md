@@ -2,11 +2,12 @@
 
 Make a karaoke or practice version of any song playing on YouTube, without leaving the browser.
 
-1. **Capture**: click the StemShift icon on a YouTube video. The studio rewinds the video, plays it, and records the tab's audio until it ends. Nothing is downloaded from YouTube.
-2. **Remove the vocals**: spectral centre-channel separation pulls out the lead vocal and keeps stereo instruments, bass and kick.
-3. **Reshape**: change the pitch (±12 semitones) and fine tune (±50 cents) without changing speed, and the speed (50–150%) without changing pitch. You can also set a target BPM. Bass, mids, treble and reverb are adjustable too. The original key and BPM are detected for you, and the new key and BPM update as you move the sliders.
-4. **Lyrics**: transcribe the lyrics with timestamps from the isolated vocal stem. Then edit them by hand, or ask AI to clean explicit lines, strengthen rhymes, simplify, translate, or rewrite them on a theme. AI rewrites keep each line's syllable count so they still fit the melody. Lyrics highlight karaoke-style while the music plays.
-5. **Export**: download the reshaped instrumental (WAV), the vocal stem (WAV) and the lyrics (`.lrc` timed to the new speed, or `.txt`). You can also save lyrics and settings to your Firestore library.
+1. **Capture**: click the StemShift icon on a YouTube video. The studio rewinds the video, plays it, and records the tab's audio until it ends. Nothing is downloaded from YouTube. **Fast capture** plays the video at 1.5× or 2× with pitch correction off and slows the recording back down exactly, so a 4-minute song captures in 2–3 minutes.
+2. **Separate the stems**: an **AI source-separation model** (UVR MDX-Net Inst HQ 4, run in the browser with ONNX Runtime Web on **WebGPU**) splits the song into an instrumental and a vocal stem automatically, with no frequencies to tune. A **Max quality** option runs the model twice and averages the results to cancel model noise. The original spectral centre-channel DSP is still there as an instant, tunable **Fast** engine.
+3. **Mix**: each stem gets its own lane in the studio, with a waveform, a fader, and mute and solo buttons. Bring the vocal back in quietly as a guide for practice, or A/B against the original with one click.
+4. **Reshape**: change the pitch (±12 semitones) and fine tune (±50 cents) without changing speed, and the speed (50–150%) without changing pitch. You can also set a target BPM. Bass, mids, treble and reverb are adjustable too. The original key and BPM are detected for you, and the new key and BPM update as you move the sliders.
+5. **Lyrics**: transcribe the lyrics with timestamps from the isolated vocal stem. Then edit them by hand, or ask AI to clean explicit lines, strengthen rhymes, simplify, translate, or rewrite them on a theme. AI rewrites keep each line's syllable count so they still fit the melody. Lyrics highlight karaoke-style while the music plays.
+6. **Export**: download a **karaoke video (MP4)**: the mixer's audio with the lyrics on screen, highlighted line by line in time with the music. It's encoded in the browser with WebCodecs (H.264 + AAC). You can also download the mix (WAV), the vocal stem (WAV) and the lyrics (`.lrc` timed to the new speed, or `.txt`), or save lyrics and settings to your Firestore library.
 
 Built for **#BuildHybridAI 2026** (Web/Chrome platform) with **Firebase AI Logic hybrid inference**.
 
@@ -71,13 +72,18 @@ toolbar click ──► background.js ──► opens studio.html?source=<tabId>
 studio.js ──get-stream-id──► background (chrome.tabCapture.getMediaStreamId)
           ──getUserMedia(tab)──► AudioWorklet recorder (capture-worklet.js)
           ──► content.js on YouTube: restart & play, "ended" → auto stop
+studio.js ──► sep-worker.js (module Worker)
+              onnxruntime-web (WebGPU, WASM fallback) + UVR MDX-Net Inst HQ 4 (ONNX)
+              mdx.js       5120-point STFT chunks ↔ model tensors, overlap/trim, compensation
+              model fetched once from Hugging Face, SHA-256 checked, kept in Cache Storage
 studio.js ──► dsp-worker.js (Web Worker)
-              separate.js  STFT centre-channel separation (L+iR packed FFT)
+              separate.js  fast engine: STFT centre-channel separation (L+iR packed FFT)
               stretch.js   WSOLA time-stretch + Catmull-Rom resample → pitch/tempo
               analyze.js   spectral-flux autocorrelation BPM, Krumhansl key
               wav.js       WAV encode, 16 kHz mono for transcription
-studio.js ──► Web Audio chain (shelf/peak EQ, convolution reverb), same chain in an
-              OfflineAudioContext for export
+studio.js ──► Web Audio mixer: two stem lanes → shelf/peak EQ → convolution reverb;
+              the same chain in an OfflineAudioContext renders exports
+studio.js ──► karaoke.js: canvas lyrics → WebCodecs VideoEncoder/AudioEncoder → mp4-muxer
 studio.js ──► ai.js (Firebase AI Logic hybrid + App Check + Remote Config + Auth/Firestore)
 ```
 
@@ -93,10 +99,13 @@ PASS  bpm                  got 128.2
 PASS  key                  got A minor
 ```
 
+On three MUSDB-style clips, the MDX-Net engine raised instrumental SI-SDR above the raw mix in every case and recovered the vocal stem at 6–12 dB SI-SDR.
+
 ## Honest limitations
 
-* Vocal removal is **centre-channel spectral cancellation**, not a neural source-separation model. It works best on typical commercial stereo mixes where the lead vocal is panned centre. Centred reverb and backing vocals can leak through, and mono uploads lose instruments in the vocal band (the studio warns you when this happens). A neural stem separator (for example Demucs on WebGPU) is the obvious next step.
-* Capture runs in real time: a 4-minute song takes about 4 minutes to capture.
+* The AI engine needs a one-time 59 MB model download, after which it works offline. On the integrated laptop GPU it was tested on, a song takes about 1.5× its own length to separate (a 2-minute track took about 3 minutes); a discrete GPU is faster. Without WebGPU it falls back to single-threaded WASM, which is far slower; use the Fast engine there. Very wet reverb tails and doubled backing vocals can leave faint traces, as with any separation model.
+* Fast capture at 1.5× or 2× drops detail above about 14.7 kHz or 11 kHz respectively. Use 1× for the cleanest result.
+* The separation model (UVR MDX-Net Inst HQ 4, from the Ultimate Vocal Remover project) is downloaded at runtime and isn't part of this repository.
 * Audio input isn't supported on-device by Firebase AI Logic yet, so transcription needs the cloud.
 * Use it for personal practice, karaoke and study, and respect the rights of the music's owners and YouTube's terms.
 
