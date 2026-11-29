@@ -2,9 +2,15 @@
 import * as AI from './ai.js';
 import { transposeKey } from './dsp/analyze.js';
 import { renderKaraokeMp4 } from './karaoke.js';
+import { youtubeInfo, findLrclib } from './lyrics-source.js';
+import { vocalActivity, alignOffset, refineLines, spreadOverVocals } from './align.js';
 
 const $ = (id) => document.getElementById(id);
-const sourceTabId = Number(new URLSearchParams(location.search).get('source')) || null;
+const params = new URLSearchParams(location.search);
+const sourceTabId = Number(params.get('source')) || null;
+// 'panel' = docked in Chrome's side panel next to the video; 'tab' = its own tab.
+const VIEW = params.get('view') === 'panel' ? 'panel' : 'tab';
+document.documentElement.dataset.view = VIEW;
 
 // The whole studio runs at 44.1 kHz: the rate the separation model was trained on.
 // Chrome resamples the tab capture and the speakers for us.
@@ -194,7 +200,10 @@ function buildChain(c, destination) {
 }
 
 const analyser = ctx.createAnalyser();
-analyser.fftSize = 1024;
+analyser.fftSize = 2048;
+analyser.minDecibels = -88;
+analyser.maxDecibels = -12;
+analyser.smoothingTimeConstant = 0.6;
 analyser.connect(ctx.destination);
 const chain = buildChain(ctx, analyser);
 
@@ -296,16 +305,28 @@ let chunksR = [];
 let recSamples = 0;
 let sourceInfo = null;
 
+// Talks to the content script in the YouTube tab. After the extension is
+// reloaded, tabs that were already open keep a stale script that can't answer,
+// so inject a fresh copy and ask again.
+async function tabInfo() {
+  if (!sourceTabId) return null;
+  try {
+    return await chrome.tabs.sendMessage(sourceTabId, { cmd: 'info' });
+  } catch {}
+  try {
+    await chrome.scripting.executeScript({ target: { tabId: sourceTabId }, files: ['content.js'] });
+    return await chrome.tabs.sendMessage(sourceTabId, { cmd: 'info' });
+  } catch {
+    return null;
+  }
+}
+
 async function initCapture() {
   if (!sourceTabId) {
     $('sourceInfo').textContent = 'No source tab. Open a YouTube video and click the StemShift toolbar icon, or load an audio file below.';
     return;
   }
-  try {
-    sourceInfo = await chrome.tabs.sendMessage(sourceTabId, { cmd: 'info' });
-  } catch {
-    sourceInfo = null;
-  }
+  sourceInfo = await tabInfo();
   if (sourceInfo?.title) {
     state.title = sourceInfo.title;
     state.url = sourceInfo.url;
@@ -320,10 +341,28 @@ async function initCapture() {
     $('captureRate').value = '1';
     $('captureRate').disabled = true;
   }
+  // The button stays clickable: if tab audio setup fails now, pressing it retries.
+  $('captureBtn').disabled = false;
+  await ensureCapture().catch((e) => banner(e.message, 'error'));
+}
+
+let captureSetup = null;
+function ensureCapture() {
+  if (recorder) return Promise.resolve();
+  if (!captureSetup) captureSetup = setupCaptureGraph().catch((e) => { captureSetup = null; throw e; });
+  return captureSetup;
+}
+
+async function setupCaptureGraph() {
   const res = await chrome.runtime.sendMessage({ type: 'get-stream-id', sourceTabId });
   if (!res?.streamId) {
-    banner(`Couldn't capture that tab: ${res?.error || 'unknown error'}. Go back to the YouTube tab and click the StemShift icon again.`, 'error');
-    return;
+    const why = res?.error || 'unknown error';
+    const hint = /active stream/i.test(why)
+      ? 'Another StemShift studio is already capturing that tab. Close it, then press Capture again.'
+      : VIEW === 'panel'
+        ? 'Click the StemShift icon on the YouTube tab again, or use ⤢ Expand to open the studio in its own tab.'
+        : 'Go back to the YouTube tab and click the StemShift icon again.';
+    throw new Error(`Couldn't capture that tab: ${why}. ${hint}`);
   }
   stream = await navigator.mediaDevices.getUserMedia({
     audio: { mandatory: { chromeMediaSource: 'tab', chromeMediaSourceId: res.streamId } },
@@ -340,7 +379,9 @@ async function initCapture() {
   monitorGain = capCtx.createGain();
   capSource.connect(monitorGain).connect(capCtx.destination);
   capAnalyser = capCtx.createAnalyser();
-  capAnalyser.fftSize = 512;
+  capAnalyser.fftSize = 2048;
+  capAnalyser.minDecibels = -88;
+  capAnalyser.maxDecibels = -12;
   capSource.connect(capAnalyser);
   recorder.port.onmessage = (e) => {
     if (!recording || recPaused) return;
@@ -348,7 +389,6 @@ async function initCapture() {
     chunksR.push(e.data[1]);
     recSamples += e.data[0].length;
   };
-  $('captureBtn').disabled = false;
   meterLoop();
 }
 
@@ -377,7 +417,23 @@ $('captureRate').addEventListener('change', (e) => {
 });
 
 $('captureBtn').addEventListener('click', async () => {
+  if (recording) return;
+  banner(null);
+  try {
+    await ensureCapture();
+  } catch (e) {
+    banner(e.message, 'error');
+    return;
+  }
   await Promise.all([ctx.resume(), capCtx.resume()]);
+  // YouTube is a single-page app: the tab may be on a different video by now.
+  const fresh = await tabInfo();
+  if (fresh?.title) {
+    sourceInfo = fresh;
+    state.title = fresh.title;
+    state.url = fresh.url;
+    $('trackTitle').textContent = fresh.title;
+  }
   stopPlayback();
   chunksL = [];
   chunksR = [];
@@ -576,18 +632,11 @@ async function runSeparation() {
       res = await separateDSP(onStatus);
     }
     state.stems = { inst: res.inst, voc: res.voc };
-    state.engineUsed = res.label;
-    $('engineLabel').textContent = res.label;
     const secs = ((performance.now() - t0) / 1000).toFixed(0);
     $('sepHint').textContent = res.label.startsWith('MDX')
       ? `Separated with ${res.label} in ${secs} s. Solo the vocal lane to hear what was removed.`
       : `Separated in ${secs} s. Solo the vocal lane to check: raise “Vocal focus” if vocals leak, lower it if instruments thin out.`;
-    for (const id of ['playBtn', 'rewindBtn', 'abBtn', 'dlInstrumental', 'dlVocals', 'dlMp4']) $(id).disabled = false;
-    $('transcribeBtn').disabled = !state.aiReady;
-    $('saveBtn').disabled = !state.aiReady;
-    led('sepLed', 'on');
-    state.rendered = null;
-    await render();
+    await stemsReady(res.label);
   } catch (e) {
     led('sepLed', '');
     banner(`Separation failed: ${e.message}`, 'error');
@@ -595,6 +644,19 @@ async function runSeparation() {
     busy(btn, false, 'Re-run separation');
     setProgress($('sepProgress'), null);
   }
+}
+
+async function stemsReady(label) {
+  state.engineUsed = label;
+  $('engineLabel').textContent = label;
+  for (const id of ['playBtn', 'rewindBtn', 'abBtn', 'dlInstrumental', 'dlVocals', 'dlMp4']) $(id).disabled = false;
+  $('transcribeBtn').disabled = !state.aiReady;
+  $('findLyricsBtn').disabled = false;
+  $('saveBtn').disabled = !state.aiReady;
+  $('separateBtn').disabled = false;
+  led('sepLed', 'on');
+  state.rendered = null;
+  await render();
 }
 
 // ------------------------------------------------------------------ render (pitch/tempo)
@@ -792,13 +854,24 @@ function drawLane(canvas, name, color, dim) {
   const peaks = r.peaks[name];
   const prog = currentPosition() / r.duration;
   const mid = h / 2;
-  for (let x = 0; x < w; x++) {
-    const p = Math.min(1, peaks[x]) * mid * 0.92;
-    g.fillStyle = x / w < prog ? color : dim;
-    g.fillRect(x, mid - p, 1, Math.max(1, p * 2));
+  const lit = g.createLinearGradient(0, 0, w, 0);
+  const off = g.createLinearGradient(0, 0, w, 0);
+  color.forEach((c, i) => {
+    lit.addColorStop(i / (color.length - 1), c);
+    off.addColorStop(i / (color.length - 1), `${c}${dim}`);
+  });
+  const px = Math.round(prog * w);
+  for (const [x0, x1, style] of [[0, px, lit], [px, w, off]]) {
+    g.fillStyle = style;
+    g.beginPath();
+    for (let x = x0; x < x1; x++) {
+      const p = Math.min(1, peaks[x]) * mid * 0.92;
+      g.rect(x, mid - p, 1, Math.max(1, p * 2));
+    }
+    g.fill();
   }
   if (name === 'voc' && state.lyrics.length) {
-    g.fillStyle = 'rgba(34,211,166,0.75)';
+    g.fillStyle = 'rgba(45,212,191,0.8)';
     for (const l of state.lyrics) {
       const x = (l.start / r.tempo / r.duration) * w;
       g.fillRect(x, h - 7 * dpr, 2 * dpr, 7 * dpr);
@@ -809,11 +882,89 @@ function drawLane(canvas, name, color, dim) {
   g.fillRect(Math.round(prog * w), 0, Math.max(1, dpr), h);
 }
 function drawLanes() {
-  drawLane($('waveInst'), 'inst', '#9479ff', '#3b3566');
-  drawLane($('waveVoc'), 'voc', '#ff86bd', '#5a3348');
+  drawLane($('waveInst'), 'inst', ['#7c6cff', '#4cc9f0', '#2dd4bf'], '40');
+  drawLane($('waveVoc'), 'voc', ['#ff9a6b', '#ff5f8a', '#b06bff'], '40');
 }
 
-function frame() {
+// Live spectrum: four colour zones like a multiband plugin, each with a level line.
+const SPEC_BARS = 64;
+const SPEC_ZONES = [
+  ['#ffb27a', '#7a3d24'],
+  ['#ff6f91', '#6e2640'],
+  ['#b06bff', '#3d2766'],
+  ['#4cc9f0', '#1d4660'],
+];
+const specLevels = new Float32Array(SPEC_BARS);
+const specPeaks = new Float32Array(SPEC_BARS);
+let specData = new Uint8Array(analyser.frequencyBinCount);
+function drawSpectrum(now) {
+  const canvas = $('spectrum');
+  const dpr = devicePixelRatio;
+  const w = Math.max(1, Math.round(canvas.clientWidth * dpr));
+  const h = Math.max(1, Math.round(canvas.clientHeight * dpr));
+  if (canvas.width !== w) canvas.width = w;
+  if (canvas.height !== h) canvas.height = h;
+  const g = canvas.getContext('2d');
+  g.clearRect(0, 0, w, h);
+  const src = recording && capAnalyser ? capAnalyser : state.playing ? analyser : null;
+  const sr = src && src === capAnalyser ? capCtx.sampleRate : SR;
+  if (src) {
+    if (specData.length !== src.frequencyBinCount) specData = new Uint8Array(src.frequencyBinCount);
+    src.getByteFrequencyData(specData);
+  }
+  const nyq = sr / 2;
+  for (let b = 0; b < SPEC_BARS; b++) {
+    let target;
+    if (src) {
+      const f0 = 40 * Math.pow(16000 / 40, b / SPEC_BARS);
+      const f1 = 40 * Math.pow(16000 / 40, (b + 1) / SPEC_BARS);
+      const i0 = Math.floor((f0 / nyq) * specData.length);
+      const i1 = Math.max(i0 + 1, Math.ceil((f1 / nyq) * specData.length));
+      let m = 0;
+      for (let i = i0; i < i1 && i < specData.length; i++) m = Math.max(m, specData[i]);
+      target = m / 255;
+    } else {
+      target = 0.08 + 0.05 * Math.sin(now / 900 + b * 0.35) + 0.03 * Math.sin(now / 470 - b * 0.9);
+    }
+    specLevels[b] += (target - specLevels[b]) * (target > specLevels[b] ? 0.5 : 0.12);
+    specPeaks[b] = Math.max(specLevels[b], specPeaks[b] - 0.006);
+  }
+  const zoneGap = 6 * dpr;
+  const per = SPEC_BARS / SPEC_ZONES.length;
+  const zoneW = (w - zoneGap * (SPEC_ZONES.length - 1)) / SPEC_ZONES.length;
+  const bw = zoneW / per;
+  const top = 6 * dpr;
+  const base = h;
+  SPEC_ZONES.forEach(([hi, lo], z) => {
+    const zx = z * (zoneW + zoneGap);
+    let sum = 0;
+    for (let k = 0; k < per; k++) {
+      const b = z * per + k;
+      const v = specLevels[b];
+      sum += v;
+      const bh = Math.max(2 * dpr, v * (base - top));
+      const x = zx + k * bw + 1;
+      const split = base - bh * 0.62;
+      // lower body (darker) and bright upper cap, like stacked plugin meters
+      g.fillStyle = lo;
+      g.fillRect(x, split, bw - 2, base - split);
+      g.fillStyle = hi;
+      g.globalAlpha = 0.9;
+      g.fillRect(x, base - bh, bw - 2, bh * 0.38);
+      g.globalAlpha = 1;
+      g.fillStyle = 'rgba(255,255,255,0.5)';
+      g.fillRect(x, base - Math.max(2 * dpr, specPeaks[b] * (base - top)) - 2 * dpr, bw - 2, 1.5 * dpr);
+    }
+    // zone level line
+    const avg = sum / per;
+    const ly = base - avg * (base - top) * 1.15;
+    g.fillStyle = 'rgba(255,255,255,0.85)';
+    g.fillRect(zx, Math.max(top, ly), zoneW, Math.max(1, dpr));
+  });
+}
+
+function frame(now) {
+  drawSpectrum(now);
   if (state.rendered) {
     const pos = currentPosition();
     $('posLabel').textContent = `${fmtT(Math.max(0, pos))} / ${fmt(state.rendered.duration)}`;
@@ -1017,37 +1168,154 @@ $('selectAll').addEventListener('change', (e) => {
   for (const c of $('lyricsList').querySelectorAll('.sel')) c.checked = e.target.checked;
 });
 
-$('transcribeBtn').addEventListener('click', async () => {
-  if (!state.stems) return;
-  const btn = $('transcribeBtn');
+async function vocalWav(full) {
+  const srcs = full ? [state.original.left, state.original.right] : state.stems.voc;
+  const channel = new Float32Array(srcs[0].length);
+  for (const x of srcs) for (let i = 0; i < channel.length; i++) channel[i] += x[i] / srcs.length;
+  const { wav } = await dsp('speechWav', { channel, sampleRate: SR }, [channel.buffer]);
+  return b64(wav);
+}
+
+function setLyrics(lines, language) {
+  pushUndo();
+  state.lyrics = lines.map((l) => ({ start: l.start, end: l.end, text: l.text, orig: l.text }));
+  if (language) state.language = language;
+  renderLyrics();
+}
+
+function showSource(html) {
+  $('lyricsSourceRow').hidden = !html;
+  $('lyricsSource').innerHTML = html || '';
+}
+const esc = (t) => String(t ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+
+async function transcribeAI(btn) {
   const full = $('useFullMix').checked;
   const { maxTranscribeMinutes } = AI.getLimits();
   const seconds = state.original.left.length / SR;
   if (seconds > maxTranscribeMinutes * 60) {
-    banner(`Tracks up to ${maxTranscribeMinutes} minutes can be transcribed; this one is ${fmt(seconds)}.`, 'error');
-    return;
+    throw new Error(`Tracks up to ${maxTranscribeMinutes} minutes can be transcribed; this one is ${fmt(seconds)}.`);
   }
   busy(btn, true, 'Transcribing…');
+  const r = await AI.transcribeLyrics(await vocalWav(full), { seconds, title: state.title, isolated: !full });
+  if (!r.lines.length) banner('No lyrics found. If the track has vocals, try “Full mix” and transcribe again.');
+  setLyrics(r.lines, r.language);
+  setBadge($('lyricsBadge'), r.source);
+  showSource(`Transcribed by Gemini from the ${full ? 'full mix' : 'vocal stem'}. Words may be missed; check the lines.`);
+}
+
+$('transcribeBtn').addEventListener('click', async () => {
+  if (!state.stems) return;
+  const btn = $('transcribeBtn');
   try {
-    const srcs = full ? [state.original.left, state.original.right] : state.stems.voc;
-    const channel = new Float32Array(srcs[0].length);
-    for (const s of srcs) for (let i = 0; i < channel.length; i++) channel[i] += s[i] / srcs.length;
-    const { wav } = await dsp('speechWav', { channel, sampleRate: SR }, [channel.buffer]);
-    const r = await AI.transcribeLyrics(b64(wav), { seconds, title: state.title, isolated: !full });
-    if (!r.lines.length) {
-      banner('No lyrics found. If the track has vocals, try “Use full mix” and transcribe again.');
-    }
-    pushUndo();
-    state.lyrics = r.lines.map((l) => ({ ...l, orig: l.text }));
-    state.language = r.language;
-    renderLyrics();
-    setBadge($('lyricsBadge'), r.source);
+    await transcribeAI(btn);
   } catch (e) {
     banner(aiError(e), 'error');
   } finally {
-    busy(btn, false, 'Transcribe again');
+    busy(btn, false, 'AI transcribe');
   }
 });
+
+/** Places published lyric lines on the captured audio. Returns { lines, offset, confidence }. */
+function placeLines(lines, act, range) {
+  const { offset, confidence } = alignOffset(lines, act, range);
+  return { lines: refineLines(lines, act, offset), offset, confidence };
+}
+function matchNote(offset, confidence) {
+  const strength = confidence >= 4 ? ['ok', 'strong match'] : confidence >= 2.5 ? ['ok', 'good match'] : ['weak', 'weak match: check the timing, nudge it, or try AI transcribe'];
+  return `lined up with the vocals (${offset >= 0 ? '+' : ''}${offset.toFixed(2)} s, <span class="${strength[0]}">${strength[1]}</span>)`;
+}
+
+$('findLyricsBtn').addEventListener('click', async () => {
+  if (!state.stems) return;
+  const btn = $('findLyricsBtn');
+  busy(btn, true, 'Looking up…');
+  try {
+    const act = vocalActivity(state.stems.voc, SR);
+    const seconds = state.original.left.length / SR;
+    let yt = null;
+    if (/youtube\.com|youtu\.be/.test(state.url || '')) {
+      btn.textContent = 'Checking subtitles…';
+      // The bound YouTube tab can read subtitles with the player's token; if it's
+      // gone or on another video, fall back to the public page (metadata only).
+      const sameVideo = (await tabInfo())?.url === state.url;
+      if (sameVideo) yt = await chrome.tabs.sendMessage(sourceTabId, { cmd: 'subtitles' }).catch(() => null);
+      if (!yt?.title) yt = await youtubeInfo(state.url).catch((e) => { console.warn('YouTube lookup failed', e); return null; });
+    }
+    // 1. The uploader's own subtitles.
+    if (yt?.captions) {
+      const r = placeLines(yt.captions.lines, act, { min: -15, max: 15 });
+      if (r.confidence >= 1.5) {
+        setLyrics(r.lines, yt.captions.lang);
+        setBadge($('lyricsBadge'), null);
+        showSource(`From the video's own subtitles (${esc(yt.captions.name)}), ${matchNote(r.offset, r.confidence)}.`);
+        return;
+      }
+    }
+    // 2. LRCLIB.
+    btn.textContent = 'Searching LRCLIB…';
+    const hit = await findLrclib({ title: yt?.title || state.title, channel: yt?.channel, duration: yt?.duration || seconds });
+    if (hit?.instrumental) {
+      setLyrics([]);
+      showSource(`LRCLIB lists “${esc(hit.track)}” by ${esc(hit.artist)} as an instrumental: no lyrics to show.`);
+      return;
+    }
+    const who = hit ? `“${esc(hit.track)}” by ${esc(hit.artist)} from <a href="https://lrclib.net" target="_blank" rel="noopener">LRCLIB</a>` : '';
+    if (hit?.synced && hit.lines.length) {
+      btn.textContent = 'Lining up…';
+      const r = placeLines(hit.lines, act, { min: -25, max: Math.max(30, seconds * 0.4) });
+      setLyrics(r.lines);
+      setBadge($('lyricsBadge'), null);
+      showSource(`${who}, ${matchNote(r.offset, r.confidence)}.`);
+      return;
+    }
+    if (hit?.plain.length) {
+      // Words but no timings: let Gemini time the known words, or spread them over the singing.
+      if (state.aiReady) {
+        btn.textContent = 'Timing words…';
+        try {
+          const r = await AI.alignLyrics(await vocalWav(false), hit.plain, { seconds, title: state.title });
+          if (r.lines.length >= hit.plain.length * 0.6) {
+            setLyrics(r.lines);
+            setBadge($('lyricsBadge'), r.source);
+            showSource(`${who} (words only), timed to the vocals by Gemini.`);
+            return;
+          }
+        } catch (e) {
+          console.warn('AI alignment failed', e);
+        }
+      }
+      setLyrics(spreadOverVocals(hit.plain, act));
+      setBadge($('lyricsBadge'), null);
+      showSource(`${who} (words only), <span class="weak">spread over the sung sections: timing is approximate</span>.`);
+      return;
+    }
+    // 3. Nothing published: transcribe.
+    if (!state.aiReady) {
+      showSource('No published lyrics found for this title, and AI transcription needs Firebase set up (⚙ Settings).');
+      return;
+    }
+    banner('No published lyrics found for this song. Transcribing with AI instead.');
+    await transcribeAI(btn);
+  } catch (e) {
+    banner(aiError(e), 'error');
+  } finally {
+    busy(btn, false, '♪ Find lyrics');
+  }
+});
+
+function nudgeAll(d) {
+  if (!state.lyrics.length) return;
+  pushUndo();
+  for (const l of state.lyrics) {
+    l.start = Math.max(0, l.start + d);
+    if (Number.isFinite(l.end)) l.end = Math.max(l.start, l.end + d);
+  }
+  renderLyrics();
+  drawLanes();
+}
+$('nudgeEarlier').addEventListener('click', () => nudgeAll(-0.1));
+$('nudgeLater').addEventListener('click', () => nudgeAll(0.1));
 
 const PRESETS = {
   clean: () => 'Replace profanity, slurs and explicit sexual or drug references with clean alternatives that keep the meaning, rhythm and rhyme. Return lines that are already clean unchanged.',
@@ -1335,7 +1603,108 @@ async function initPrefs() {
 
 addEventListener('beforeunload', () => { stream?.getTracks().forEach((t) => t.stop()); capCtx?.close(); });
 
+// ------------------------------------------------------------------ side panel -> tab handoff
+
+function idb() {
+  return new Promise((resolve, reject) => {
+    const r = indexedDB.open('stemshift-session', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('kv');
+    r.onsuccess = () => resolve(r.result);
+    r.onerror = () => reject(r.error);
+  });
+}
+async function idbOp(mode, fn) {
+  const db = await idb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('kv', mode);
+    const req = fn(tx.objectStore('kv'));
+    tx.oncomplete = () => { db.close(); resolve(req?.result); };
+    tx.onerror = () => { db.close(); reject(tx.error); };
+  });
+}
+
+async function saveSession() {
+  const snap = {
+    ts: Date.now(),
+    sourceTabId,
+    title: state.title,
+    url: state.url,
+    original: state.original,
+    stems: state.stems,
+    engineUsed: state.engineUsed,
+    analysis: state.analysis,
+    shape: state.shape,
+    mixer: state.mixer,
+    lyrics: state.lyrics,
+    language: state.language,
+  };
+  await idbOp('readwrite', (st) => st.put(snap, 'handoff'));
+}
+
+async function restoreSession() {
+  const snap = await idbOp('readonly', (st) => st.get('handoff')).catch(() => null);
+  await idbOp('readwrite', (st) => st.delete('handoff')).catch(() => {});
+  if (!snap || Date.now() - snap.ts > 10 * 60 * 1000 || snap.sourceTabId !== sourceTabId) return false;
+  Object.assign(state, { title: snap.title, url: snap.url, analysis: snap.analysis, language: snap.language || 'und' });
+  if (snap.mixer) state.mixer = snap.mixer;
+  state.lyrics = snap.lyrics || [];
+  if (snap.title) $('trackTitle').textContent = snap.title;
+  for (const [n, k] of [['inst', 'instMute'], ['voc', 'vocMute']]) {
+    $(k).classList.toggle('on', state.mixer[n].mute);
+    $(k).setAttribute('aria-pressed', String(state.mixer[n].mute));
+  }
+  for (const [n, k] of [['inst', 'instSolo'], ['voc', 'vocSolo']]) {
+    $(k).classList.toggle('on', state.mixer[n].solo);
+    $(k).setAttribute('aria-pressed', String(state.mixer[n].solo));
+  }
+  $('instVol').value = Math.round(state.mixer.inst.vol * 100);
+  $('vocVol').value = Math.round(state.mixer.voc.vol * 100);
+  $('instVolOut').textContent = $('instVol').value;
+  $('vocVolOut').textContent = $('vocVol').value;
+  renderLyrics();
+  if (snap.shape) applyShape(snap.shape);
+  if (snap.original) {
+    state.original = snap.original;
+    $('lenLabel').textContent = fmt(snap.original.left.length / SR);
+    $('separateBtn').disabled = false;
+    updateShapeLabels();
+  }
+  applyMix();
+  if (snap.stems) {
+    state.stems = snap.stems;
+    $('sepHint').textContent = `Stems carried over from the side panel (${snap.engineUsed || 'separated'}).`;
+    await stemsReady(snap.engineUsed || '–');
+  }
+  return true;
+}
+
+$('expandBtn').addEventListener('click', async () => {
+  if (recording) { banner('Stop the capture first, then expand.'); return; }
+  const btn = $('expandBtn');
+  busy(btn, true);
+  try {
+    stopPlayback();
+    await saveSession();
+    stream?.getTracks().forEach((t) => t.stop());
+    await capCtx?.close().catch(() => {});
+    const r = await chrome.runtime.sendMessage({ type: 'expand-to-tab', sourceTabId });
+    if (r?.error) throw new Error(r.error);
+  } catch (e) {
+    banner(`Couldn't open the studio in a tab: ${e.message}`, 'error');
+    busy(btn, false);
+  }
+});
+
 renderLyrics();
 initPrefs();
 initAI();
-initCapture().catch((e) => banner(`Capture setup failed: ${e.message}`, 'error'));
+(async () => {
+  if (params.get('restore') === '1') {
+    params.delete('restore');
+    history.replaceState(null, '', `${location.pathname}?${params}`);
+    await restoreSession().catch((e) => banner(`Couldn't carry the session over: ${e.message}`, 'error'));
+  }
+  const keepTitle = state.original ? state.title : null;
+  await initCapture();
+  if (keepTitle) { state.title = keepTitle; $('trackTitle').textContent = keepTitle; }
+})().catch((e) => { banner(`Capture setup failed: ${e.message}`, 'error'); if (sourceTabId) $('captureBtn').disabled = false; });

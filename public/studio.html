@@ -26,6 +26,7 @@
         <option value="only_in_cloud">AI: only cloud</option>
       </select>
       <button class="ghost" id="libraryBtn">Library</button>
+      <button class="ghost" id="expandBtn" title="Open the studio in its own tab">⤢ Expand</button>
       <button class="ghost icon" id="settingsBtn" title="Settings" aria-label="Settings">⚙</button>
     </div>
   </header>
@@ -48,6 +49,12 @@
   </section>
 
   <div id="banner" class="banner" hidden></div>
+
+  <!-- Live spectrum -->
+  <section class="viz" aria-hidden="true">
+    <canvas id="spectrum"></canvas>
+    <div class="viz-labels"><span>low</span><span>low-mid</span><span>high-mid</span><span>air</span></div>
+  </section>
 
   <main class="layout">
     <section class="col">
@@ -206,12 +213,20 @@
       <article class="panel lyrics-card">
         <header class="panel-head"><h2>♪ Lyrics</h2><span class="badge" id="lyricsBadge" hidden></span></header>
         <div class="row wrap">
-          <button class="primary" id="transcribeBtn" disabled>Transcribe from vocals</button>
-          <label class="check"><input type="checkbox" id="useFullMix" /> Use full mix</label>
+          <button class="primary" id="findLyricsBtn" disabled title="Uses the video's own subtitles, or published lyrics from LRCLIB, lined up with the vocal stem">♪ Find lyrics</button>
+          <button id="transcribeBtn" disabled title="Transcribe the vocal stem with cloud Gemini">AI transcribe</button>
+          <label class="check" title="Transcribe from the full mix instead of the vocal stem"><input type="checkbox" id="useFullMix" /> Full mix</label>
           <button id="addLineBtn" class="ghost">+ Line</button>
           <button id="undoBtn" class="ghost" disabled>Undo</button>
         </div>
-        <p class="hint" id="lyricsHint">Transcription sends the isolated vocal stem to cloud Gemini through Firebase AI Logic. Editing runs on-device with Gemini Nano when available.</p>
+        <div class="row small wrap source-row" id="lyricsSourceRow" hidden>
+          <span class="muted" id="lyricsSource"></span>
+          <span class="nudge" title="Shift every line earlier or later">
+            <button class="small-btn" id="nudgeEarlier">−0.1 s</button>
+            <button class="small-btn" id="nudgeLater">+0.1 s</button>
+          </span>
+        </div>
+        <p class="hint" id="lyricsHint">Find lyrics uses the video's own subtitles when it has them, otherwise looks the song up on LRCLIB (an open lyrics database: only the song title is sent) and lines the words up with the vocal stem. If neither has the song, it falls back to AI transcription with cloud Gemini. Editing runs on-device with Gemini Nano when available.</p>
 
         <div class="ai-tools">
           <div class="row wrap">

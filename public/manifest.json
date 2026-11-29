@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "StemShift: AI Instrumental & Lyrics Studio",
   "short_name": "StemShift",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Pull the instrumental out of a YouTube track, change its key and tempo, and transcribe and rewrite the lyrics with hybrid on-device/cloud AI.",
   "minimum_chrome_version": "139",
   "icons": {
@@ -12,7 +12,7 @@
     "128": "icons/icon128.png"
   },
   "action": {
-    "default_title": "Open StemShift for this tab",
+    "default_title": "Open StemShift beside this tab",
     "default_icon": {
       "16": "icons/icon16.png",
       "32": "icons/icon32.png"
@@ -22,8 +22,8 @@
     "service_worker": "background.js",
     "type": "module"
   },
-  "permissions": ["tabCapture", "activeTab", "storage"],
-  "host_permissions": ["https://www.youtube.com/*", "https://music.youtube.com/*"],
+  "permissions": ["tabCapture", "activeTab", "storage", "sidePanel", "scripting"],
+  "host_permissions": ["https://www.youtube.com/*", "https://music.youtube.com/*", "https://lrclib.net/*"],
   "content_scripts": [
     {
       "matches": ["https://www.youtube.com/*", "https://music.youtube.com/*"],

@@ -70,7 +70,7 @@ async function getSession(modelId, id, prefer) {
   let backend = 'wasm';
   if (prefer !== 'wasm' && 'gpu' in navigator) {
     try {
-      const adapter = await navigator.gpu.requestAdapter({ powerPreference: 'high-performance' });
+      const adapter = await navigator.gpu.requestAdapter();
       if (adapter) {
         session = await ort.InferenceSession.create(bytes, { executionProviders: ['webgpu'], graphOptimizationLevel: 'all' });
         backend = 'webgpu';

@@ -3,3 +3,4 @@ dist/
 *.zip
 src/firebase-config.js
 .DS_Store
+voice-sample.*

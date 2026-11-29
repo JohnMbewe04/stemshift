@@ -197,6 +197,57 @@ export async function transcribeLyrics(wavBase64, { seconds, title, isolated = t
   return { lines, language: data.language || 'und', source };
 }
 
+const ALIGN_SCHEMA = {
+  type: 'object',
+  properties: {
+    lines: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          i: { type: 'integer', description: 'index of the given lyric line' },
+          start: { type: 'number', description: 'when this line starts being sung, seconds from the start of the audio' },
+          end: { type: 'number', description: 'when this line stops being sung, seconds' },
+        },
+        required: ['i', 'start', 'end'],
+      },
+    },
+  },
+  required: ['lines'],
+};
+
+/**
+ * Forced alignment: the words are known (from a lyrics database), only the
+ * timing is needed. Much more reliable than free transcription.
+ * @param {string} wavBase64 16 kHz mono WAV of the vocals
+ * @param {string[]} texts lyric lines in order
+ */
+export async function alignLyrics(wavBase64, texts, { seconds, title }) {
+  if (mode === InferenceMode.ONLY_ON_DEVICE) {
+    throw new Error('Timing lyrics needs audio input, which only the cloud model accepts. Switch the AI mode off "Only on-device".');
+  }
+  const numbered = texts.map((t, i) => `${i}: ${t}`).join('\n');
+  const prompt = [
+    `You are aligning known lyrics to audio. The audio is an isolated vocal stem${title ? ` of "${title}"` : ''}, ${Math.round(seconds)} seconds long.`,
+    ' Below are the exact lyric lines, in order, numbered from 0. For every line, give the time in seconds when it starts and ends being sung.',
+    ' Lines are sung in this order; repeated lines (choruses) are sung again at their own place. If a line is not sung at all, leave it out.',
+    ' Do not change, add or transcribe any words.\n\n',
+    numbered,
+  ].join('');
+  const { data, source } = await runJSON(
+    'align',
+    ALIGN_SCHEMA,
+    [prompt, { inlineData: { mimeType: 'audio/wav', data: wavBase64 } }],
+    InferenceMode.PREFER_IN_CLOUD,
+    { temperature: 0, timeout: 150_000 }
+  );
+  const lines = (data.lines || [])
+    .filter((l) => Number.isInteger(l.i) && texts[l.i] != null)
+    .map((l) => ({ start: Math.max(0, +l.start || 0), end: Math.max(0, +l.end || 0), text: texts[l.i] }))
+    .sort((a, b) => a.start - b.start);
+  return { lines, source };
+}
+
 // ---------------------------------------------------------------- lyric editing
 
 const REWRITE_SCHEMA = {

@@ -2,12 +2,12 @@
 
 Make a karaoke or practice version of any song playing on YouTube, without leaving the browser.
 
-1. **Capture**: click the StemShift icon on a YouTube video. The studio rewinds the video, plays it, and records the tab's audio until it ends. Nothing is downloaded from YouTube. **Fast capture** plays the video at 1.5× or 2× with pitch correction off and slows the recording back down exactly, so a 4-minute song captures in 2–3 minutes.
+1. **Capture**: click the StemShift icon on a YouTube video. The studio opens in Chrome's **side panel** right next to the video (**⤢ Expand** moves it, with your audio and edits, into its own tab). It rewinds the video, plays it, and records the tab's audio until it ends. Nothing is downloaded from YouTube. **Fast capture** plays the video at 1.5× or 2× with pitch correction off and slows the recording back down exactly, so a 4-minute song captures in 2–3 minutes.
 2. **Separate the stems**: an **AI source-separation model** (UVR MDX-Net Inst HQ 4, run in the browser with ONNX Runtime Web on **WebGPU**) splits the song into an instrumental and a vocal stem automatically, with no frequencies to tune. A **Max quality** option runs the model twice and averages the results to cancel model noise. The original spectral centre-channel DSP is still there as an instant, tunable **Fast** engine.
 3. **Mix**: each stem gets its own lane in the studio, with a waveform, a fader, and mute and solo buttons. Bring the vocal back in quietly as a guide for practice, or A/B against the original with one click.
 4. **Reshape**: change the pitch (±12 semitones) and fine tune (±50 cents) without changing speed, and the speed (50–150%) without changing pitch. You can also set a target BPM. Bass, mids, treble and reverb are adjustable too. The original key and BPM are detected for you, and the new key and BPM update as you move the sliders.
-5. **Lyrics**: transcribe the lyrics with timestamps from the isolated vocal stem. Then edit them by hand, or ask AI to clean explicit lines, strengthen rhymes, simplify, translate, or rewrite them on a theme. AI rewrites keep each line's syllable count so they still fit the melody. Lyrics highlight karaoke-style while the music plays.
-6. **Export**: download a **karaoke video (MP4)**: the mixer's audio with the lyrics on screen, highlighted line by line in time with the music. It's encoded in the browser with WebCodecs (H.264 + AAC). You can also download the mix (WAV), the vocal stem (WAV) and the lyrics (`.lrc` timed to the new speed, or `.txt`), or save lyrics and settings to your Firestore library.
+5. **Lyrics**: **♪ Find lyrics** uses the video's own uploaded subtitles when it has them. Otherwise it looks the song up on [LRCLIB](https://lrclib.net), an open database of time-synced lyrics. Either way, the published timings are lined up with *this* recording using the separated vocal stem: a global offset search, then small per-line corrections. When only plain lyrics exist, Gemini times the known words to the vocals. If nothing is published, it falls back to AI transcription of the vocal stem. Then edit them by hand, or ask AI to clean explicit lines, strengthen rhymes, simplify, translate, or rewrite them on a theme. AI rewrites keep each line's syllable count so they still fit the melody. Lyrics highlight karaoke-style while the music plays.
+6. **Export**: download a **1080p karaoke video (MP4)**: the mixer's audio with a music-reactive visual (drifting aurora colours, a neon wave ribbon and spectrum bars driven by the song's own frequencies) and the lyrics on screen with a gradient wipe in time with the music. It's encoded in the browser with WebCodecs (H.264 + AAC). You can also download the mix (WAV), the vocal stem (WAV) and the lyrics (`.lrc` timed to the new speed, or `.txt`), or save lyrics and settings to your Firestore library.
 
 Built for **#BuildHybridAI 2026** (Web/Chrome platform) with **Firebase AI Logic hybrid inference**.
 
@@ -26,7 +26,8 @@ All AI calls go through `firebase/ai` (`getGenerativeModel` with `HybridParams`)
 |---|---|---|
 | Lyric rewrites: clean, rhyme, simplify, translate, custom | `PREFER_ON_DEVICE` (user-selectable) | Short text, private (your lyrics stay on the machine), free and offline-capable. Falls back to cloud Gemini when Nano isn't available. |
 | AI remix assistant ("slowed + reverb", "put it in G major") → structured settings | `PREFER_ON_DEVICE` | Small structured-output task. Gemini Nano gets a `responseConstraint` and the cloud gets a `responseJsonSchema` from the **same JSON schema**. |
-| Lyric transcription from the vocal stem | `PREFER_IN_CLOUD` | Firebase AI Logic doesn't take audio input on-device yet, so this one task goes to the cloud. Only the 16 kHz mono vocal stem is sent, not the full mix. |
+| Timing known lyrics (LRCLIB words-only) to the vocals | `PREFER_IN_CLOUD` | Same audio limitation. Used only when published lyrics have no timestamps. |
+| Lyric transcription from the vocal stem (fallback) | `PREFER_IN_CLOUD` | Firebase AI Logic doesn't take audio input on-device yet, so this one task goes to the cloud. Only the 16 kHz mono vocal stem is sent, not the full mix. |
 
 Other hybrid details:
 
@@ -83,7 +84,7 @@ studio.js ──► dsp-worker.js (Web Worker)
               wav.js       WAV encode, 16 kHz mono for transcription
 studio.js ──► Web Audio mixer: two stem lanes → shelf/peak EQ → convolution reverb;
               the same chain in an OfflineAudioContext renders exports
-studio.js ──► karaoke.js: canvas lyrics → WebCodecs VideoEncoder/AudioEncoder → mp4-muxer
+studio.js ──► karaoke.js: per-frame FFT → canvas scene + lyrics → WebCodecs VideoEncoder/AudioEncoder → mp4-muxer
 studio.js ──► ai.js (Firebase AI Logic hybrid + App Check + Remote Config + Auth/Firestore)
 ```
 
@@ -107,6 +108,7 @@ On three MUSDB-style clips, the MDX-Net engine raised instrumental SI-SDR above 
 * Fast capture at 1.5× or 2× drops detail above about 14.7 kHz or 11 kHz respectively. Use 1× for the cleanest result.
 * The separation model (UVR MDX-Net Inst HQ 4, from the Ultimate Vocal Remover project) is downloaded at runtime and isn't part of this repository.
 * Audio input isn't supported on-device by Firebase AI Logic yet, so transcription needs the cloud.
+* Lyrics lookup sends only the song title, artist and length to LRCLIB, never audio. YouTube subtitles are read from the bound tab: StemShift briefly toggles CC so the player fetches them with its own token, then restores your CC setting. Only uploader-provided subtitles are used, not auto-generated ones.
 * Use it for personal practice, karaoke and study, and respect the rights of the music's owners and YouTube's terms.
 
 ## License
