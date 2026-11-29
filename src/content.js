@@ -66,29 +66,54 @@ async function readSubtitles() {
   return info;
 }
 
-let endedHook = null;
-let stallHooks = null;
+let session = null; // the running "capture from start"
 
-// Tell the studio when playback stalls (buffering) so it doesn't record the gap.
-function watchStalls(v) {
-  if (stallHooks) for (const [ev, fn] of stallHooks) v.removeEventListener(ev, fn);
-  const send = (state) => () => chrome.runtime.sendMessage({ type: 'source-state', state }).catch(() => {});
-  stallHooks = [['waiting', send('waiting')], ['playing', send('playing')], ['pause', send('waiting')]];
-  for (const [ev, fn] of stallHooks) v.addEventListener(ev, fn);
+const videoId = () => new URL(location.href).searchParams.get('v');
+function isAd() {
+  const p = document.querySelector('#movie_player, .html5-video-player');
+  return !!p && (p.classList.contains('ad-showing') || p.classList.contains('ad-interrupting'));
 }
-let rateHook = null;
 
 // Fast capture: play faster with pitch correction off, so the audio is a clean
 // resampled copy that the studio slows back down exactly.
 function setRate(v, rate) {
-  if (rateHook) v.removeEventListener('ratechange', rateHook);
-  rateHook = null;
   v.preservesPitch = rate === 1;
   v.playbackRate = rate;
-  if (rate !== 1) {
-    rateHook = () => { if (v.playbackRate !== rate) v.playbackRate = rate; v.preservesPitch = false; };
-    v.addEventListener('ratechange', rateHook);
+}
+
+function sendState(state) {
+  if (session.state === state) return;
+  session.state = state;
+  chrome.runtime.sendMessage({ type: 'source-state', state }).catch(() => {});
+}
+
+function endSession(notify) {
+  clearInterval(session.timer);
+  session = null;
+  const v = video();
+  if (v) setRate(v, 1);
+  if (notify) chrome.runtime.sendMessage({ type: 'source-ended' }).catch(() => {});
+}
+
+// Polls the player instead of trusting media events alone: YouTube can swap the
+// <video> element, reset the speed after an ad, or freeze on a mid-roll ad
+// without firing 'playing' again. The studio only records while this says
+// 'playing', so ads, buffering and pauses never end up in the capture.
+function tick() {
+  const v = video();
+  if (!v) return sendState('waiting');
+  if (session.id && videoId() !== session.id) return endSession(true); // autoplay moved on
+  const ad = isAd();
+  if (!ad && v.playbackRate !== session.rate) setRate(v, session.rate);
+  const now = performance.now();
+  if (v.currentTime !== session.lastT) {
+    session.lastT = v.currentTime;
+    session.lastMove = now;
+    if (!ad && v.currentTime > 0.1) session.started = true;
   }
+  if (!ad && session.started && (v.ended || (v.duration && v.currentTime >= v.duration - 0.25))) return endSession(true);
+  const stalled = now - session.lastMove > 300;
+  sendState(ad || v.paused || stalled || v.readyState < 3 ? 'waiting' : 'playing');
 }
 
 chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
@@ -102,12 +127,11 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       return true;
     case 'restart-and-play': {
       if (!v) return sendResponse({ error: 'No video element on this page' });
-      if (endedHook) v.removeEventListener('ended', endedHook);
-      endedHook = () => { setRate(v, 1); if (stallHooks) { for (const [ev, fn] of stallHooks) v.removeEventListener(ev, fn); stallHooks = null; } chrome.runtime.sendMessage({ type: 'source-ended' }); };
-      v.addEventListener('ended', endedHook, { once: true });
-      setRate(v, Number(msg.rate) || 1);
-      watchStalls(v);
+      if (session) endSession(false);
+      const rate = Number(msg.rate) || 1;
+      setRate(v, rate);
       v.currentTime = 0;
+      session = { rate, id: videoId(), lastT: -1, lastMove: performance.now(), state: null, started: false, timer: setInterval(tick, 100) };
       v.play().then(
         () => sendResponse({ ok: true, ...trackInfo() }),
         (e) => sendResponse({ error: String(e) })
@@ -115,7 +139,7 @@ chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       return true;
     }
     case 'pause':
-      if (v && stallHooks) { for (const [ev, fn] of stallHooks) v.removeEventListener(ev, fn); stallHooks = null; }
+      if (session) endSession(false);
       v?.pause();
       if (v) setRate(v, 1);
       sendResponse({ ok: true });

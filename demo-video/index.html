@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=1920, height=1080" />
+    <title>StemShift demo</title>
+    <script src="https://cdn.jsdelivr.net/npm/gsap@3.15.0/dist/gsap.min.js"></script>
+    <style>
+      :root { --ground: #0a0b10; --ink: #f4f1ec; --muted: #a7a3b3; --coral: #ff8a65; --violet: #9b7bff; }
+      * { margin: 0; padding: 0; box-sizing: border-box; }
+      html, body { width: 1920px; height: 1080px; overflow: hidden; background: var(--ground); }
+      #root { position: relative; width: 100%; height: 100%; overflow: hidden; font-family: system-ui, sans-serif; color: var(--ink); }
+      #bg { position: absolute; inset: 0; background:
+        radial-gradient(1100px 600px at 12% 0%, rgba(155,123,255,.22), transparent 70%),
+        radial-gradient(900px 600px at 100% 100%, rgba(255,138,101,.18), transparent 70%), var(--ground); }
+      #frame { position: absolute; left: 128px; top: 46px; width: 1664px; height: 785px;
+        border-radius: 18px; overflow: hidden; background: #000;
+        box-shadow: 0 30px 80px rgba(0,0,0,.55), 0 0 0 1px rgba(255,255,255,.08); }
+      #fit { position: absolute; left: 0; top: 0; width: 1920px; height: 906px; transform: scale(0.8667); transform-origin: 0 0; }
+      #cam { position: absolute; left: 0; top: 0; width: 1920px; height: 906px; transform-origin: 0 0; }
+      .seg { position: absolute; left: 0; top: 0; width: 1920px; height: 906px; object-fit: cover; }
+      .cap { position: absolute; left: 128px; top: 862px; width: 1664px; height: 170px; }
+      .cap-in { display: flex; gap: 22px; align-items: flex-start; width: 1664px; }
+      .bar { display: block; flex: none; width: 6px; height: 86px; border-radius: 3px; background: linear-gradient(var(--coral), var(--violet)); margin-top: 6px; }
+      .cap-h { font-size: 46px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.15; }
+      .cap-s { font-size: 28px; color: var(--muted); margin-top: 8px; line-height: 1.25; }
+      .fast { position: absolute; left: 1602px; top: 70px; width: 166px; height: 56px; }
+      .fast-in { width: 166px; height: 56px; border-radius: 28px; background: rgba(10,11,16,.82); border: 1px solid rgba(255,255,255,.18);
+        display: flex; align-items: center; justify-content: center; font-size: 28px; font-weight: 700; color: var(--coral); }
+      .card { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center;
+        background: radial-gradient(1000px 520px at 50% 40%, rgba(155,123,255,.28), transparent 70%), var(--ground); }
+      .logo { width: 132px; height: 132px; border-radius: 34px; background: linear-gradient(135deg, var(--coral), var(--violet));
+        display: flex; align-items: center; justify-content: center; gap: 9px; }
+      .logo i { display: block; width: 11px; border-radius: 6px; background: #fff; }
+      .t-name { font-size: 128px; font-weight: 800; letter-spacing: -0.04em; margin-top: 34px; }
+      .t-line { font-size: 40px; color: var(--muted); margin-top: 14px; width: 1400px; }
+      .o-name { font-size: 104px; font-weight: 800; letter-spacing: -0.04em; margin-top: 28px; }
+      .o-line { font-size: 38px; margin-top: 16px; width: 1500px; }
+      .o-credit { font-size: 28px; color: var(--muted); margin-top: 56px; width: 1500px; line-height: 1.5; }
+    </style>
+  </head>
+  <body>
+    <div id="root" data-composition-id="main" data-start="0" data-duration="179.3" data-width="1920" data-height="1080">
+      <div id="bg"></div>
+      <div id="frame"><div id="fit"><div id="cam">
+        <video id="vA" class="clip seg" src="assets/seg-A.mp4" data-start="4" data-duration="9.5" data-media-start="0" data-track-index="0" playsinline data-has-audio="true" data-volume="0.3"></video>
+        <video id="vB" class="clip seg" src="assets/seg-B.mp4" data-start="13.5" data-duration="4" data-media-start="0" data-track-index="1" playsinline data-has-audio="true" data-volume="0.3"></video>
+        <video id="vC" class="clip seg" src="assets/seg-C.mp4" data-start="17.5" data-duration="8" data-media-start="0" data-track-index="0" playsinline muted></video>
+        <video id="vD" class="clip seg" src="assets/seg-D.mp4" data-start="25.5" data-duration="3.5" data-media-start="0" data-track-index="1" playsinline muted></video>
+        <video id="vE" class="clip seg" src="assets/seg-E.mp4" data-start="29" data-duration="2" data-media-start="0" data-track-index="0" playsinline muted></video>
+        <video id="vF" class="clip seg" src="assets/seg-F.mp4" data-start="31" data-duration="6" data-media-start="0" data-track-index="1" playsinline muted></video>
+        <video id="vG" class="clip seg" src="assets/seg-G.mp4" data-start="37" data-duration="5.5" data-media-start="0" data-track-index="0" playsinline muted></video>
+        <video id="vH" class="clip seg" src="assets/seg-H.mp4" data-start="42.5" data-duration="3" data-media-start="0" data-track-index="1" playsinline muted></video>
+        <video id="vI" class="clip seg" src="assets/seg-I.mp4" data-start="45.5" data-duration="3" data-media-start="0" data-track-index="0" playsinline muted></video>
+        <video id="vJ" class="clip seg" src="assets/seg-J.mp4" data-start="48.5" data-duration="27.5" data-media-start="0" data-track-index="1" playsinline data-has-audio="true" data-volume="1" data-automation='{"version":1,"lanes":[{"target":"volume","points":[{"t":0,"v":0.45},{"t":2.4,"v":0.45},{"t":2.8,"v":1},{"t":27.5,"v":1}]}]}'></video>
+        <video id="vK" class="clip seg" src="assets/seg-K.mp4" data-start="76" data-duration="19" data-media-start="0" data-track-index="0" playsinline data-has-audio="true" data-volume="0.6"></video>
+        <video id="vL" class="clip seg" src="assets/seg-L.mp4" data-start="95" data-duration="14.7" data-media-start="0" data-track-index="1" playsinline muted></video>
+        <video id="vM" class="clip seg" src="assets/seg-M.mp4" data-start="109.7" data-duration="15.7" data-media-start="0" data-track-index="0" playsinline data-has-audio="true" data-volume="0.5"></video>
+        <video id="vN" class="clip seg" src="assets/seg-N.mp4" data-start="125.4" data-duration="3" data-media-start="0" data-track-index="1" playsinline muted></video>
+        <video id="vO" class="clip seg" src="assets/seg-O.mp4" data-start="128.4" data-duration="19" data-media-start="0" data-track-index="0" playsinline muted></video>
+        <video id="vP" class="clip seg" src="assets/seg-P.mp4" data-start="147.4" data-duration="6" data-media-start="0" data-track-index="1" playsinline muted></video>
+        <video id="vQ" class="clip seg" src="assets/seg-Q.mp4" data-start="153.4" data-duration="4" data-media-start="0" data-track-index="0" playsinline muted></video>
+        <video id="vR" class="clip seg" src="assets/seg-R.mp4" data-start="157.4" data-duration="5" data-media-start="0" data-track-index="1" playsinline muted></video>
+        <video id="vS" class="clip seg" src="assets/seg-S.mp4" data-start="162.4" data-duration="11.4" data-media-start="0" data-track-index="0" playsinline data-has-audio="true" data-volume="0.75"></video>
+      </div></div></div>
+      <div id="cap0" class="clip cap" data-start="4.2" data-duration="4.2" data-track-index="5"><div class="cap-in"><span class="bar"></span><div><div class="cap-h">Any song on YouTube</div><div class="cap-s">Cartoon, Jéja – On &amp; On (feat. Daniel Levi) · NCS</div></div></div></div>
+      <div id="cap1" class="clip cap" data-start="8.4" data-duration="5.3" data-track-index="5"><div class="cap-in"><span class="bar"></span><div><div class="cap-h">Open StemShift from the toolbar</div><div class="cap-s">It docks as a side panel next to the video</div></div></div></div>
+      <div id="cap2" class="clip cap" data-start="13.7" data-duration="3.8" data-track-index="5"><div class="cap-in"><span class="bar"></span><div><div class="cap-h">Capture from start</div><div class="cap-s">Plays the tab at 2× to halve the wait · nothing is downloaded</div></div></div></div>
+      <div id="cap3" class="clip cap" data-start="17.5" data-duration="8" data-track-index="5"><div class="cap-in"><span class="bar"></span><div><div class="cap-h">Capturing the song</div><div class="cap-s">Recorded straight from the tab audio</div></div></div></div>
+      <div id="cap4" class="clip cap" data-start="25.5" data-duration="3.5" data-track-index="5"><div class="cap-in"><span class="bar"></span><div><div class="cap-h">Captured</div><div class="cap-s">3:27 song, recorded in about 1:45</div></div></div></div>
+      <div id="cap5" class="clip cap" data-start="29" data-duration="8.4" data-track-index="5"><div class="cap-in"><span class="bar"></span><div><div class="cap-h">AI stem separation</div><div class="cap-s">MDX-Net neural model on your GPU via WebGPU · fully local</div></div></div></div>
+      <div id="cap6" class="clip cap" data-start="37.4" data-duration="5.1" data-track-index="5"><div class="cap-in"><span class="bar"></span><div><div class="cap-h">Stems ready</div><div class="cap-s">Key and tempo detected: G♯ minor · 114 BPM</div></div></div></div>
+      <div id="cap7" class="clip cap" data-start="42.5" data-duration="6.2" data-track-index="5"><div class="cap-in"><span class="bar"></span><div><div class="cap-h">Expand into the full studio</div><div class="cap-s">The whole session moves into its own tab</div></div></div></div>
+      <div id="cap8" class="clip cap" data-start="48.7" data-duration="2.5" data-track-index="5"><div class="cap-in"><span class="bar"></span><div><div class="cap-h">Hear the separation</div><div class="cap-s">Real stems, not a filter</div></div></div></div>
+      <div id="cap9" class="clip cap" data-start="51.2" data-duration="8.4" data-track-index="5"><div class="cap-in"><span class="bar"></span><div><div class="cap-h">Vocals only</div><div class="cap-s">Solo the vocal stem</div></div></div></div>
+      <div id="cap10" class="clip cap" data-start="59.6" data-duration="9.7" data-track-index="5"><div class="cap-in"><span class="bar"></span><div><div class="cap-h">Instrumental only</div><div class="cap-s">The karaoke backing track</div></div></div></div>
+      <div id="cap11" class="clip cap" data-start="69.3" data-duration="6.9" data-track-index="5"><div class="cap-in"><span class="bar"></span><div><div class="cap-h">A/B against the original</div><div class="cap-s">One click to compare with the source</div></div></div></div>
+      <div id="cap12" class="clip cap" data-start="76.2" data-duration="5.1" data-track-index="5"><div class="cap-in"><span class="bar"></span><div><div class="cap-h">Change key and speed</div><div class="cap-s">Pitch and tempo shift independently</div></div></div></div>
+      <div id="cap13" class="clip cap" data-start="81.3" data-duration="5.4" data-track-index="5"><div class="cap-in"><span class="bar"></span><div><div class="cap-h">−3 semitones · 85% speed</div><div class="cap-s">Drag, scroll or use the arrow keys</div></div></div></div>
+      <div id="cap14" class="clip cap" data-start="86.7" data-duration="8.5" data-track-index="5"><div class="cap-in"><span class="bar"></span><div><div class="cap-h">G♯ minor → F minor</div><div class="cap-s">The key and BPM readouts follow along</div></div></div></div>
+      <div id="cap15" class="clip cap" data-start="95.2" data-duration="7" data-track-index="5"><div class="cap-in"><span class="bar"></span><div><div class="cap-h">AI remix assistant</div><div class="cap-s">Describe a vibe in plain words</div></div></div></div>
+      <div id="cap16" class="clip cap" data-start="102.2" data-duration="7.7" data-track-index="5"><div class="cap-in"><span class="bar"></span><div><div class="cap-h">Gemini sets the knobs</div><div class="cap-s">Speed 85% · reverb 40% · EQ, via Firebase AI Logic</div></div></div></div>
+      <div id="cap17" class="clip cap" data-start="109.9" data-duration="4.9" data-track-index="5"><div class="cap-in"><span class="bar"></span><div><div class="cap-h">Find lyrics</div><div class="cap-s">Video subtitles → LRCLIB → AI transcription</div></div></div></div>
+      <div id="cap18" class="clip cap" data-start="114.8" data-duration="4.8" data-track-index="5"><div class="cap-in"><span class="bar"></span><div><div class="cap-h">Lined up with the vocal stem</div><div class="cap-s">37 lines, synced automatically</div></div></div></div>
+      <div id="cap19" class="clip cap" data-start="119.6" data-duration="5.8" data-track-index="5"><div class="cap-in"><span class="bar"></span><div><div class="cap-h">Click any line to jump there</div></div></div></div>
+      <div id="cap20" class="clip cap" data-start="125.4" data-duration="3.4" data-track-index="5"><div class="cap-in"><span class="bar"></span><div><div class="cap-h">Rewrite lyrics with AI</div><div class="cap-s">Pick lines, then translate, clean up or rhyme</div></div></div></div>
+      <div id="cap21" class="clip cap" data-start="128.8" data-duration="8.2" data-track-index="5"><div class="cap-in"><span class="bar"></span><div><div class="cap-h">Translate → Spanish</div><div class="cap-s">Keep syllable count is on</div></div></div></div>
+      <div id="cap22" class="clip cap" data-start="137" data-duration="5.4" data-track-index="5"><div class="cap-in"><span class="bar"></span><div><div class="cap-h">Syllable check per line</div><div class="cap-s">new / original, flagged when it drifts</div></div></div></div>
+      <div id="cap23" class="clip cap" data-start="142.4" data-duration="5.2" data-track-index="5"><div class="cap-in"><span class="bar"></span><div><div class="cap-h">Hybrid AI</div><div class="cap-s">Gemini Nano on-device when available, Gemini cloud otherwise</div></div></div></div>
+      <div id="cap24" class="clip cap" data-start="147.6" data-duration="5.8" data-track-index="5"><div class="cap-in"><span class="bar"></span><div><div class="cap-h">Export a karaoke video</div><div class="cap-s">Vocals down, lyrics on screen, your key and speed</div></div></div></div>
+      <div id="cap25" class="clip cap" data-start="153.4" data-duration="4" data-track-index="5"><div class="cap-in"><span class="bar"></span><div><div class="cap-h">Rendered in the browser</div></div></div></div>
+      <div id="cap26" class="clip cap" data-start="157.4" data-duration="5.3" data-track-index="5"><div class="cap-in"><span class="bar"></span><div><div class="cap-h">Karaoke MP4 ready</div><div class="cap-s">Also exports WAV stems and .lrc lyrics</div></div></div></div>
+      <div id="cap27" class="clip cap" data-start="162.7" data-duration="11.1" data-track-index="5"><div class="cap-in"><span class="bar"></span><div><div class="cap-h">Sing along</div><div class="cap-s">The exported karaoke video</div></div></div></div>
+      <div id="fastC" class="clip fast" data-start="17.5" data-duration="8" data-track-index="6"><div class="fast-in">⏩ 10×</div></div>
+      <div id="fastF" class="clip fast" data-start="31" data-duration="6" data-track-index="6"><div class="fast-in">⏩ 10×</div></div>
+      <div id="fastN" class="clip fast" data-start="125.4" data-duration="3" data-track-index="6"><div class="fast-in">⏩ 3×</div></div>
+      <div id="fastQ" class="clip fast" data-start="153.4" data-duration="4" data-track-index="6"><div class="fast-in">⏩ 10×</div></div>
+      <section id="title" class="clip card" data-start="0" data-duration="4" data-track-index="7">
+        <div id="t-logo" class="logo"><i style="height:44px"></i><i style="height:78px"></i><i style="height:58px"></i><i style="height:30px"></i></div>
+        <div id="t-name" class="t-name">StemShift</div>
+        <div id="t-line" class="t-line">Any song into karaoke, with AI on your device</div>
+      </section>
+      <section id="outro" class="clip card" data-start="173.8" data-duration="5.5" data-track-index="7">
+        <div id="o-logo" class="logo"><i style="height:44px"></i><i style="height:78px"></i><i style="height:58px"></i><i style="height:30px"></i></div>
+        <div id="o-name" class="o-name">StemShift</div>
+        <div id="o-line" class="o-line">Built with Firebase AI Logic · Gemini Nano on-device + Gemini in the cloud</div>
+        <div id="o-credit" class="o-credit">Music: Cartoon, Jéja – On &amp; On (feat. Daniel Levi) [NCS Release] · Music provided by NoCopyrightSounds · ncs.io/onandon</div>
+      </section>
+    </div>
+    <script>
+      const tl = gsap.timeline({ paused: true });
+      tl.fromTo('#t-logo', { scale: 0.92 }, { scale: 1, duration: 1.2, ease: 'power2.out' }, 0);
+      tl.fromTo('#t-name', { y: 12 }, { y: 0, duration: 1.2, ease: 'power2.out' }, 0);
+      tl.fromTo('#t-line', { opacity: 0, y: 16 }, { opacity: 1, y: 0, duration: 0.5, ease: 'power3.out' }, 0.3);
+      tl.to('#title', { opacity: 0, duration: 0.4, ease: 'power2.in' }, 3.6);
+      tl.fromTo('#frame', { opacity: 0, scale: 0.96 }, { opacity: 1, scale: 1, duration: 0.5, ease: 'power3.out' }, 3.7);
+      tl.set('#cam', { scale: 1, x: 0, y: 0 }, 4);
+      tl.set('#cam', { scale: 1, x: 0, y: 0 }, 13.5);
+      tl.to('#cam', { scale: 1.8, x: -1535.4, y: -225, duration: 0.9, ease: 'power3.inOut' }, 13.7);
+      tl.set('#cam', { scale: 1.8, x: -1535.4, y: -225 }, 17.5);
+      tl.set('#cam', { scale: 1.8, x: -1535.4, y: -225 }, 25.5);
+      tl.to('#cam', { scale: 1, x: 0, y: 0, duration: 0.8, ease: 'power3.inOut' }, 28.1);
+      tl.set('#cam', { scale: 1, x: 0, y: 0 }, 29);
+      tl.to('#cam', { scale: 1.8, x: -1535.4, y: 0, duration: 0.9, ease: 'power3.inOut' }, 29.1);
+      tl.set('#cam', { scale: 1.8, x: -1535.4, y: 0 }, 31);
+      tl.set('#cam', { scale: 1.8, x: -1535.4, y: 0 }, 37);
+      tl.set('#cam', { scale: 1, x: 0, y: 0 }, 42.5);
+      tl.set('#cam', { scale: 1, x: 0, y: 0 }, 45.5);
+      tl.set('#cam', { scale: 1.55, x: 0, y: -294.5 }, 48.5);
+      tl.to('#cam', { scale: 1, x: 0, y: 0, duration: 0.8, ease: 'power3.inOut' }, 68.5);
+      tl.set('#cam', { scale: 1, x: 0, y: 0 }, 76);
+      tl.to('#cam', { scale: 1.55, x: 0, y: -46.5, duration: 0.9, ease: 'power3.inOut' }, 76.6);
+      tl.set('#cam', { scale: 1, x: 0, y: 0 }, 95);
+      tl.to('#cam', { scale: 1.45, x: 0, y: -217.5, duration: 0.9, ease: 'power3.inOut' }, 95.4);
+      tl.set('#cam', { scale: 1, x: 0, y: 0 }, 109.7);
+      tl.to('#cam', { scale: 1.4, x: -768.6, y: -280, duration: 0.9, ease: 'power3.inOut' }, 110.1);
+      tl.set('#cam', { scale: 1, x: 0, y: 0 }, 125.4);
+      tl.to('#cam', { scale: 1.6, x: -1152, y: -544, duration: 0.9, ease: 'power3.inOut' }, 125.6);
+      tl.set('#cam', { scale: 1.6, x: -1152, y: -544 }, 128.4);
+      tl.set('#cam', { scale: 1, x: 0, y: 0 }, 147.4);
+      tl.to('#cam', { scale: 1.45, x: 0, y: -435, duration: 0.9, ease: 'power3.inOut' }, 147.8);
+      tl.set('#cam', { scale: 1.45, x: 0, y: -435 }, 153.4);
+      tl.set('#cam', { scale: 1.45, x: 0, y: -435 }, 157.4);
+      tl.to('#cam', { scale: 1, x: 0, y: 0, duration: 0.8, ease: 'power3.inOut' }, 161.5);
+      tl.set('#cam', { scale: 1, x: 0, y: 0 }, 162.4);
+      tl.fromTo('#cap0 .cap-in', { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.45, ease: 'power3.out' }, 4.2);
+      tl.fromTo('#cap1 .cap-in', { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.45, ease: 'power3.out' }, 8.4);
+      tl.fromTo('#cap2 .cap-in', { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.45, ease: 'power3.out' }, 13.7);
+      tl.fromTo('#cap3 .cap-in', { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.45, ease: 'power3.out' }, 17.5);
+      tl.fromTo('#cap4 .cap-in', { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.45, ease: 'power3.out' }, 25.5);
+      tl.fromTo('#cap5 .cap-in', { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.45, ease: 'power3.out' }, 29);
+      tl.fromTo('#cap6 .cap-in', { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.45, ease: 'power3.out' }, 37.4);
+      tl.fromTo('#cap7 .cap-in', { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.45, ease: 'power3.out' }, 42.5);
+      tl.fromTo('#cap8 .cap-in', { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.45, ease: 'power3.out' }, 48.7);
+      tl.fromTo('#cap9 .cap-in', { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.45, ease: 'power3.out' }, 51.2);
+      tl.fromTo('#cap10 .cap-in', { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.45, ease: 'power3.out' }, 59.6);
+      tl.fromTo('#cap11 .cap-in', { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.45, ease: 'power3.out' }, 69.3);
+      tl.fromTo('#cap12 .cap-in', { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.45, ease: 'power3.out' }, 76.2);
+      tl.fromTo('#cap13 .cap-in', { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.45, ease: 'power3.out' }, 81.3);
+      tl.fromTo('#cap14 .cap-in', { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.45, ease: 'power3.out' }, 86.7);
+      tl.fromTo('#cap15 .cap-in', { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.45, ease: 'power3.out' }, 95.2);
+      tl.fromTo('#cap16 .cap-in', { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.45, ease: 'power3.out' }, 102.2);
+      tl.fromTo('#cap17 .cap-in', { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.45, ease: 'power3.out' }, 109.9);
+      tl.fromTo('#cap18 .cap-in', { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.45, ease: 'power3.out' }, 114.8);
+      tl.fromTo('#cap19 .cap-in', { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.45, ease: 'power3.out' }, 119.6);
+      tl.fromTo('#cap20 .cap-in', { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.45, ease: 'power3.out' }, 125.4);
+      tl.fromTo('#cap21 .cap-in', { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.45, ease: 'power3.out' }, 128.8);
+      tl.fromTo('#cap22 .cap-in', { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.45, ease: 'power3.out' }, 137);
+      tl.fromTo('#cap23 .cap-in', { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.45, ease: 'power3.out' }, 142.4);
+      tl.fromTo('#cap24 .cap-in', { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.45, ease: 'power3.out' }, 147.6);
+      tl.fromTo('#cap25 .cap-in', { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.45, ease: 'power3.out' }, 153.4);
+      tl.fromTo('#cap26 .cap-in', { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.45, ease: 'power3.out' }, 157.4);
+      tl.fromTo('#cap27 .cap-in', { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.45, ease: 'power3.out' }, 162.7);
+      tl.fromTo('#outro', { opacity: 0 }, { opacity: 1, duration: 0.5, ease: 'power2.out' }, 173.8);
+      tl.fromTo('#o-logo', { opacity: 0, scale: 0.8 }, { opacity: 1, scale: 1, duration: 0.6, ease: 'back.out(1.6)' }, 174);
+      tl.fromTo('#o-name', { opacity: 0, y: 24 }, { opacity: 1, y: 0, duration: 0.5, ease: 'power3.out' }, 174.15);
+      tl.fromTo('#o-line', { opacity: 0, y: 18 }, { opacity: 1, y: 0, duration: 0.5, ease: 'power3.out' }, 174.4);
+      tl.fromTo('#o-credit', { opacity: 0 }, { opacity: 1, duration: 0.5 }, 174.3);
+      window.__timelines['main'] = tl;
+    </script>
+  </body>
+</html>

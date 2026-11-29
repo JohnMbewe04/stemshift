@@ -3,6 +3,7 @@ import { separate } from '../src/dsp/separate.js';
 import { pitchTempo } from '../src/dsp/stretch.js';
 import { analyze } from '../src/dsp/analyze.js';
 import { encodeWav } from '../src/dsp/wav.js';
+import { dropDigitalGaps } from '../src/dsp/gaps.js';
 
 const sr = 44100;
 const secs = 12;
@@ -85,6 +86,21 @@ function dominant(x, rate, lo, hi, step = 1) {
 {
   const wav = encodeWav([new Float32Array(10)], 16000);
   check('wav size', wav.byteLength === 44 + 20, `${wav.byteLength} bytes`);
+}
+
+// --- Fast-capture gaps: runs of exact zeros are cut, short ones and quiet audio are kept.
+{
+  const tone440 = (len, from) => Float32Array.from({ length: len }, (_, i) => 0.5 * Math.sin((2 * Math.PI * 440 * (from + i)) / sr));
+  const a = tone440(1000, 0), b = tone440(1000, 1000);
+  const L = new Float32Array(1000 + 4800 + 1000 + 10 + 1000);
+  L.set(a, 0); L.set(b, 5800); L.set(tone440(1000, 2000), 6810); // 4800-sample gap, then a 10-sample one
+  L[200] = 0; // a lone zero crossing stays
+  const out = dropDigitalGaps(L, L.slice());
+  check('gaps: long run cut', out.runs === 1 && out.removed === 4800, `runs ${out.runs}, removed ${out.removed}`);
+  check('gaps: short run kept', out.left.length === L.length - 4800, `len ${out.left.length}`);
+  check('gaps: audio joined seamlessly', out.left[1000] === b[0] && out.left[999] === a[999], '');
+  const quiet = Float32Array.from({ length: 2000 }, () => 1e-6);
+  check('gaps: quiet audio untouched', dropDigitalGaps(quiet, quiet).removed === 0, '');
 }
 
 if (failures) { console.error(`${failures} failure(s)`); process.exit(1); }

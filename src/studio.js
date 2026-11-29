@@ -1,6 +1,7 @@
 // StemShift Studio: capture -> separate stems -> mix & reshape -> lyrics -> export.
 import * as AI from './ai.js';
 import { transposeKey } from './dsp/analyze.js';
+import { dropDigitalGaps } from './dsp/gaps.js';
 import { renderKaraokeMp4 } from './karaoke.js';
 import { youtubeInfo, findLrclib } from './lyrics-source.js';
 import { vocalActivity, alignOffset, refineLines, spreadOverVocals } from './align.js';
@@ -491,6 +492,8 @@ async function finishCapture() {
   while (b > a && Math.abs(left[b - 1]) < thr && Math.abs(right[b - 1]) < thr) b--;
   left = left.slice(a, b);
   right = right.slice(a, b);
+  // Faster-than-1× playback makes Chrome insert short runs of digital silence into the tab audio; cut them.
+  if (recRate > 1) ({ left, right } = dropDigitalGaps(left, right));
   const capSR = capCtx.sampleRate;
   if (left.length < (capSR * 2) / recRate) {
     banner('Captured less than 2 seconds of audio. Make sure the video is playing and its tab isn\'t muted, then try again.', 'error');
@@ -1617,10 +1620,33 @@ async function idbOp(mode, fn) {
   const db = await idb();
   return new Promise((resolve, reject) => {
     const tx = db.transaction('kv', mode);
-    const req = fn(tx.objectStore('kv'));
+    let req;
+    try {
+      req = fn(tx.objectStore('kv'));
+    } catch (e) {
+      db.close();
+      return reject(e);
+    }
     tx.oncomplete = () => { db.close(); resolve(req?.result); };
-    tx.onerror = () => { db.close(); reject(tx.error); };
+    // an aborted write (e.g. a value over the per-record size limit) only fires abort
+    tx.onabort = () => { db.close(); reject(tx.error || new Error('The browser refused to store the session.')); };
   });
+}
+
+// IndexedDB refuses records over ~130 MB, and a full song's stems are bigger
+// than that, so every audio buffer is stored as its own record.
+const BUF = (i) => `buf${String(i).padStart(4, '0')}`;
+function splitBuffers(v, bufs) {
+  if (ArrayBuffer.isView(v)) return { __buf: bufs.push(v) - 1 };
+  if (Array.isArray(v)) return v.map((x) => splitBuffers(x, bufs));
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, splitBuffers(x, bufs)]));
+  return v;
+}
+function joinBuffers(v, bufs) {
+  if (v && typeof v === 'object' && '__buf' in v) return bufs[v.__buf];
+  if (Array.isArray(v)) return v.map((x) => joinBuffers(x, bufs));
+  if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, joinBuffers(x, bufs)]));
+  return v;
 }
 
 async function saveSession() {
@@ -1638,12 +1664,20 @@ async function saveSession() {
     lyrics: state.lyrics,
     language: state.language,
   };
-  await idbOp('readwrite', (st) => st.put(snap, 'handoff'));
+  const bufs = [];
+  const meta = splitBuffers(snap, bufs);
+  await idbOp('readwrite', (st) => {
+    st.clear();
+    bufs.forEach((b, i) => st.put(b, BUF(i)));
+    return st.put(meta, 'handoff');
+  });
 }
 
 async function restoreSession() {
-  const snap = await idbOp('readonly', (st) => st.get('handoff')).catch(() => null);
-  await idbOp('readwrite', (st) => st.delete('handoff')).catch(() => {});
+  const meta = await idbOp('readonly', (st) => st.get('handoff')).catch(() => null);
+  const bufs = meta ? await idbOp('readonly', (st) => st.getAll(IDBKeyRange.bound('buf', 'buf￿'))).catch(() => []) : [];
+  await idbOp('readwrite', (st) => st.clear()).catch(() => {});
+  const snap = meta && joinBuffers(meta, bufs);
   if (!snap || Date.now() - snap.ts > 10 * 60 * 1000 || snap.sourceTabId !== sourceTabId) return false;
   Object.assign(state, { title: snap.title, url: snap.url, analysis: snap.analysis, language: snap.language || 'und' });
   if (snap.mixer) state.mixer = snap.mixer;

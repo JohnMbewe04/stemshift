@@ -1,48 +1,54 @@
 # Recording the StemShift demo (≤ 3:00)
 
-Plan: record **silent screen clips with system audio**, then add the **voiceover afterwards** in Clipchamp. That's much easier than talking and clicking at the same time, and long waits can be cut.
+Plan: you record **silent screen clips with system audio** (no talking). Claude edits them into the finished video: cuts the waits, adds zooms, captions and titles, and leaves room for your voiceover. You add the voiceover last.
 
-## 1. Before you record (about 20 minutes)
+## 1. Before you record (about 15 minutes)
 
-**Pick the song.** Choose a track that is free to use and has clear vocals, for example an NCS song or a Creative Commons (CC-BY) song on YouTube. Commercial songs can get your demo blocked or muted by Content ID, and the video must stay public for judging. A short song (2–3 min) keeps the processing waits small.
+**The song:** *Cartoon, Jéja - On & On (feat. Daniel Levi)* by NoCopyrightSounds: https://www.youtube.com/watch?v=K4DyBUG242c. It's free to use in YouTube videos with credit, and LRCLIB has its synced lyrics, so ♪ Find lyrics works on it.
 
 **Set up Chrome:**
-- [ ] Run `npm run build`, then click reload on StemShift at `chrome://extensions`.
-- [ ] Do one **full dry run** on the demo song: capture at 2×, separate, transcribe. This downloads the 59 MB model ahead of time and shows you the real wait times.
-- [ ] ⚙ Settings: the App Check token is saved, and **Gemini Nano** is downloaded. The top-right pill should say *Gemini Nano: ready*. If it doesn't, the "on-device" shot shows a cloud badge instead. That still works, but tell the story honestly.
-- [ ] Close other tabs. Hide the bookmarks bar (Ctrl+Shift+B). Set page zoom to 100% or 110%. Set the screen to 1920×1080 and turn on Do Not Disturb.
-- [ ] Have a lyric line ready that's good for "Clean explicit" or "Translate". Any line works for Translate.
+- [ ] Run `npm run build`, then click reload on StemShift at `chrome://extensions`. Then refresh the YouTube tab.
+- [ ] Do one **full dry run** on the song: capture at 2×, separate, then ♪ Find lyrics. This downloads the 59 MB model ahead of time and shows you the real wait times.
+- [ ] ⚙ Settings: the App Check token is saved, and the top-right pill says *Gemini Nano: ready*. If it doesn't, the "on-device" shot shows a cloud badge instead. That's fine; I'll caption it honestly.
+- [ ] Close other tabs. Hide the bookmarks bar (Ctrl+Shift+B). Set page zoom to 100%. Set the screen to 1920×1080 and turn on Do Not Disturb (Win + N). Maximise Chrome.
+- [ ] Skip the YouTube ad if one plays before recording shot 1.
 
-**Recorder:** use Windows **Snipping Tool**. Press **Win + Shift + R**, drag over the Chrome window, then turn on **system audio** and turn off the mic before pressing Start. You can also use Xbox Game Bar (Win + Alt + R) or OBS.
+**Recorder:** Windows **Snipping Tool**. Press **Win + Shift + R**, select the **whole screen**, turn on **system audio**, turn off the mic, then press Start. Record full screen so every clip has the same framing; I'll zoom in during the edit.
+
+**Pace:** move the mouse slowly and pause about 2 seconds after each click, so there's time to zoom in and caption it. Long waits are fine: keep recording, and I'll cut them.
 
 ## 2. Shot list
 
-Record each shot as its own clip. Timings are for the final edit.
+Save each clip in a `demo-clips` folder inside the project, with these names. (That folder is git-ignored.)
 
-| # | Final time | Record this | Voiceover |
-|---|---|---|---|
-| 1 | 0:00–0:12 | YouTube video playing with vocals, then hover the StemShift icon | "You want to sing this song, but in your key, at your pace, with lyrics on screen. StemShift does all of that inside Chrome." |
-| 2 | 0:12–0:30 | Click the icon. The studio opens. Set Speed to **2×** and click **Capture from start**. The meter moves and the timer runs. *(Trim the middle.)* | "One click binds the studio to the tab. It records the song at double speed and slows it back down exactly. Nothing is downloaded from YouTube." |
-| 3 | 0:30–0:55 | "Separating on WebGPU…" progress *(trim most of it)*. The track lanes fill in. Solo **Vocals**, then solo **Instrumental**, then click **A/B original**. | "A neural separation model, MDX-Net, runs right here on the GPU. No frequencies to tune. You get a clean instrumental and an isolated vocal." |
-| 4 | 0:55–1:15 | Key and tempo readouts. Drag the **Semitones** knob to −3 and the **Speed** knob to 85%. The readouts change. Press play. | "It detects the key and tempo. Drop it three semitones for a lower voice and slow it down for practice. Pitch and speed are independent." |
-| 5 | 1:15–1:35 | Type "slowed + reverb" in the AI remix assistant and click Apply. Show the **⚡ on-device** badge. | "The remix assistant runs on Gemini Nano, on-device, through Firebase AI Logic hybrid inference, with structured output." |
-| 6 | 1:35–2:00 | Click **Transcribe from vocals**. The **☁ cloud** badge appears, the lyrics fill in, and lines highlight during playback. | "Audio transcription is the one task that needs the cloud, so the hybrid SDK sends only the isolated vocal stem to Gemini." |
-| 7 | 2:00–2:20 | Select a few lines and click **Translate → Spanish** (or Clean explicit). Show the syllable counts like 8/8. | "Lyric edits run privately on-device and keep each line's syllable count, so the new words still fit the melody." |
-| 8 | 2:20–2:30 | Set the top-right mode to **Only cloud**, run one rewrite, and the badge flips to cloud. | "Same SDK, same code path: on-device when it's available, the cloud when it isn't." |
-| 9 | 2:30–2:55 | Unmute the vocal lane at a low level for a guide. Click **Karaoke video (MP4)** *(trim the wait)*. Open the MP4 and play 5 seconds. | "Then export a karaoke video with the lyrics on screen, or a WAV and timed lyrics. Practice-ready in minutes." |
-| 10 | 2:55–3:00 | The studio, with the StemShift logo | "StemShift. Built with Firebase AI Logic." |
+| Clip file | Record this | What I add in the edit |
+|---|---|---|
+| `01-youtube.mp4` | The song playing on YouTube for about 8 s. Then move the mouse to the StemShift toolbar icon and click it. The side panel opens beside the video. | Title card, then "One click: the studio opens beside YouTube" |
+| `02-capture.mp4` | In the panel, set Speed to **2×** and click **● Capture from start**. Let it record to the end (about 1:45), with the meter moving. | Speed ramp through the wait; "Records at 2×, slows it back down exactly. Nothing is downloaded." |
+| `03-expand.mp4` | Click **⤢ Expand**. The studio opens in its own tab. | "Expand to a full tab: the session comes with you" |
+| `04-separate.mp4` | Separation runs ("MDX-Net · WebGPU"). Let it finish, then press play. **Solo Vocals** for about 4 s, **solo Instrumental** for about 4 s, then press **A/B original** twice. | Speed ramp through the progress bar, zoom on the lanes, "Neural separation on your GPU" |
+| `05-key-tempo.mp4` | Zoom in on the KEY / TEMPO readouts. Drag the **Semitones** knob to **−3** and the **Speed** knob to **85%**, then play about 5 s. | Zoom on the knobs and readouts; "Pitch and speed are independent" |
+| `06-remix-ai.mp4` | Type `slowed + reverb` into the AI remix assistant, click Apply, and show the **⚡ on-device** badge. | Zoom on the badge; "Gemini Nano, on-device, via Firebase AI Logic" |
+| `07-find-lyrics.mp4` | Click **♪ Find lyrics**. Show the source line ("from LRCLIB, lined up with the vocals"), then play about 8 s while the lines highlight. | Zoom on the source line; "Real lyrics, auto-aligned to the vocal stem" |
+| `08-rewrite.mp4` | Select 3–4 lines, click **Translate → Spanish**, and show the syllable counts (like 8/8). | Zoom on the counts; "Rewrites keep the syllable count" |
+| `09-cloud.mp4` | Set the top-right mode to **AI: only cloud**, run **Simpler words** on one line, and show the badge flip to ☁ cloud. | "Same code path: on-device or cloud" |
+| `10-karaoke.mp4` | Turn the vocal lane down low for a guide. Click **Karaoke video (MP4)**, wait for it to finish, open the MP4 and play about 10 s. | Speed ramp through the export, then the karaoke video full screen |
 
-## 3. Edit (Clipchamp, built into Windows)
+Any clip can be re-recorded on its own. If something goes wrong mid-clip, just do it again in the same recording; I'll use the good take.
 
-1. Create a new video at **16:9, 1080p**, and drag the clips in order.
-2. Use **Split** and delete to cut the waiting parts of shots 2, 3 and 9. You can add a "⏩ 2 minutes later" caption where you cut.
-3. Lower the clip volume to about **30%** wherever you talk. Keep it at **100%** for the solo and A/B moments in shot 3, because that's the proof.
-4. **Record voiceover:** use Record & create → Audio, or record each line on your phone and drop it in. Read slowly.
-5. Check the total length is **≤ 3:00**, then export at 1080p.
+## 3. Hand off
+
+When the clips are in `demo-clips/`, tell Claude. You'll get a scene plan with sketches to approve, then a 1080p MP4 that's ≤ 3:00, with the original clip audio kept low wherever you'll talk. Write the voiceover from the lines in `SUBMISSION.md`, then record it over the finished video in Clipchamp.
 
 ## 4. Upload and submit
 
-- [ ] On YouTube, make it **Public**. Use a title like "StemShift: AI instrumental & karaoke studio in Chrome | #BuildHybridAI". In the description, link the GitHub repo and credit the song (artist, title, license).
+- [ ] On YouTube, make it **Public**. Use a title like "StemShift: AI instrumental & karaoke studio in Chrome | #BuildHybridAI". In the description, link the GitHub repo and credit the song:
+  ```
+  Music: Cartoon, Jéja - On & On (feat. Daniel Levi) [NCS Release]
+  Music provided by NoCopyrightSounds
+  Free Download/Stream: http://ncs.io/onandon
+  Watch: https://www.youtube.com/watch?v=K4DyBUG242c
+  ```
 - [ ] Put the YouTube link and the description from `SUBMISSION.md` into Devpost, and pick the **Web (Chrome)** platform.
 - [ ] On GitHub, set the repo About section's license to Apache-2.0.
 - [ ] **Deadline: Nov 30, 5:00 PM EST.**

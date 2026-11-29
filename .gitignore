@@ -4,3 +4,12 @@ dist/
 src/firebase-config.js
 .DS_Store
 voice-sample.*
+demo-clips/
+demo-video/assets/
+demo-video/renders/
+demo-video/node_modules/
+demo-video/.hyperframes/
+demo-video/.thumbnails/
+demo-video/.transcode-cache/
+demo-video/.waveform-cache/
+demo-video/render.log

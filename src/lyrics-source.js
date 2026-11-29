@@ -117,7 +117,7 @@ export async function findLrclib({ title, channel, duration }, signal) {
     source: 'lrclib',
     id: h.id,
     track: h.trackName,
-    artist: [...new Set((h.artistName || '').split(/\s*,\s*/))].join(', '),
+    artist: [...new Set((h.artistName || '').split(/\s*[,\r\n]+\s*/).filter(Boolean))].join(', '),
     album: h.albumName,
     duration: h.duration,
     instrumental: !!h.instrumental,
